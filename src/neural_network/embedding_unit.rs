@@ -29,7 +29,7 @@ impl Embeddingsable for EmbeddingUnit<WeightInfoPtr>
 {
     fn embeddings(&self, recorder: &mut OperationsRecorder, input: OneHotIndex) -> DiffTensorPtr
     {
-        recorder.matmul_onehotv_add(self.get(WeightIndex::Weights).weight, input, self.get(WeightIndex::Bias).weight)
+        recorder.matmul_onehotv_add(self.get(WeightIndex::Weights), input, self.get(WeightIndex::Bias))
     }
 }
 

@@ -56,8 +56,8 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
 
             match dropped_input
             {
-                DiffInputType::Normal(x) => recorder.matmulv_add(weights.weight, x, bias.weight),
-                DiffInputType::OneHot(x) => recorder.matmul_onehotv_add(weights.weight, x, bias.weight)
+                DiffInputType::Normal(x) => recorder.matmulv_add(weights, x, bias),
+                DiffInputType::OneHot(x) => recorder.matmul_onehotv_add(weights, x, bias)
             }
         };
 
@@ -75,7 +75,7 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
         {
             let state_dropped = recorder.dropout(previous_hidden, dropout.hidden_probability);
 
-            let rhs = recorder.matmulv(hidden.weight, state_dropped);
+            let rhs = recorder.matmulv(hidden, state_dropped);
 
             recorder.add(gate, rhs)
         };
@@ -134,7 +134,7 @@ mod tests
 
     use super::*;
 
-    use crate::neural_network::{close_enough, ShapedTensorIndex, LayerType, LayerSizes, network::WeightInfoGeneric};
+    use crate::neural_network::{close_enough, ShapedTensorIndex, LayerType, LayerSizes};
 
 
     fn assert_close_enough(a: f32, b: f32, epsilon: f32)
@@ -159,11 +159,9 @@ mod tests
         let mut one_weight_info = |name: &'static str, value: f32|
         {
             let weight = one_weight(&mut recorder, value);
+            recorder.name_diff_tensor(weight, name);
 
-            let weight_info = WeightInfoPtr{weight};
-            recorder.name_diff_tensor(weight_info.weight, name);
-
-            weight_info
+            weight
         };
 
         /*
@@ -182,8 +180,7 @@ mod tests
         Output
         */
 
-        let mut weights = iter::repeat_n(WeightInfoGeneric{weight: DiffTensorPtr::undefined()}, WeightIndex::COUNT)
-            .collect::<Vec<_>>();
+        let mut weights = iter::repeat_n(DiffTensorPtr::undefined(), WeightIndex::COUNT).collect::<Vec<_>>();
 
         let mut set_one = |index: WeightIndex, name: &'static str, value: f32|
         {

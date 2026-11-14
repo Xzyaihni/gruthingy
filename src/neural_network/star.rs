@@ -49,8 +49,8 @@ impl NetworkUnit for Star<WeightInfoPtr>
 
             match dropped_input
             {
-                DiffInputType::Normal(x) => recorder.matmulv_add(weights.weight, x, bias.weight),
-                DiffInputType::OneHot(x) => recorder.matmul_onehotv_add(weights.weight, x, bias.weight)
+                DiffInputType::Normal(x) => recorder.matmulv_add(weights, x, bias),
+                DiffInputType::OneHot(x) => recorder.matmul_onehotv_add(weights, x, bias)
             }
         };
 
@@ -65,7 +65,7 @@ impl NetworkUnit for Star<WeightInfoPtr>
 
         let previous_state_dropped = recorder.dropout(previous_state[0], dropout.hidden_probability);
 
-        let k_unactivated_rhs = recorder.matmulv(self.get(WeightIndex::Hidden).weight, previous_state_dropped);
+        let k_unactivated_rhs = recorder.matmulv(self.get(WeightIndex::Hidden), previous_state_dropped);
 
         let k_unactivated = recorder.add(k_unactivated_lhs, k_unactivated_rhs);
         recorder.name_diff_tensor(k_unactivated, "k_unactivated");

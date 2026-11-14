@@ -53,8 +53,8 @@ impl NetworkUnit for Gru<WeightInfoPtr>
 
             match dropped_input
             {
-                DiffInputType::Normal(x) => recorder.matmulv_add(weights.weight, x, bias.weight),
-                DiffInputType::OneHot(x) => recorder.matmul_onehotv_add(weights.weight, x, bias.weight)
+                DiffInputType::Normal(x) => recorder.matmulv_add(weights, x, bias),
+                DiffInputType::OneHot(x) => recorder.matmul_onehotv_add(weights, x, bias)
             }
         };
 
@@ -70,7 +70,7 @@ impl NetworkUnit for Gru<WeightInfoPtr>
         {
             let state_dropped = recorder.dropout(previous_state[0], dropout.hidden_probability);
 
-            let rhs = recorder.matmulv(hidden.weight, state_dropped);
+            let rhs = recorder.matmulv(hidden, state_dropped);
 
             recorder.add(gate, rhs)
         };
@@ -88,7 +88,7 @@ impl NetworkUnit for Gru<WeightInfoPtr>
 
         let activation_reset_dropped = recorder.dropout(activation_reset,dropout.hidden_probability);
 
-        let activation_gate_rhs = recorder.matmulv(self.get(WeightIndex::HiddenActivation).weight, activation_reset_dropped);
+        let activation_gate_rhs = recorder.matmulv(self.get(WeightIndex::HiddenActivation), activation_reset_dropped);
 
         let activation_gate_unactivated = recorder.add(activation_gate_lhs, activation_gate_rhs);
 

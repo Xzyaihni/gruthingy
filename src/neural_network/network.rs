@@ -342,14 +342,11 @@ macro_rules! create_weights_container
         {
             pub fn new_randomized(recorder: &mut OperationsRecorder, sizes: $crate::neural_network::LayerSizes) -> Self
             {
-                use $crate::neural_network::{TensorShape, network::{initialize_orthogonal, WeightInfoGeneric, LayerSize}};
+                use $crate::neural_network::{TensorShape, network::{initialize_orthogonal, LayerSize}};
 
                 Self{sizes, weights: vec![$(
                     {
-                        let this_size = $this_size.into_number(sizes);
-                        let previous_size = $previous_size.into_number(sizes);
-
-                        let shape = TensorShape{rows: this_size, columns: previous_size, batch_size: 1};
+                        let shape = TensorShape{rows: $this_size.into_number(sizes), columns: $previous_size.into_number(sizes), batch_size: 1};
                         let gradient_shape = TensorShape{batch_size: sizes.batch_size, ..shape};
 
                         let weights = match $previous_size
@@ -364,7 +361,7 @@ macro_rules! create_weights_container
                             },
                             _x =>
                             {
-                                let weights = initialize_orthogonal(this_size, previous_size);
+                                let weights = initialize_orthogonal(shape.rows, shape.columns);
 
                                 recorder.set_new_tensor_gradientable_full_shape(weights, gradient_shape)
                             }
@@ -372,7 +369,7 @@ macro_rules! create_weights_container
 
                         recorder.name_diff_tensor(weights, stringify!($name));
 
-                        WeightInfoGeneric{weight: weights}
+                        weights
                     },
                 )+]
                 }
@@ -690,13 +687,7 @@ impl<N: UnitFactory, T> WeightsFullContainer<N, T>
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct WeightInfoGeneric<D>
-{
-    pub weight: D
-}
-
-pub type WeightInfoPtr = WeightInfoGeneric<DiffTensorPtr>;
+pub type WeightInfoPtr = DiffTensorPtr;
 
 #[cfg(not(test))]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -773,7 +764,7 @@ where
         {
             x.weights_ptr.as_ref().unwrap().map_ref(|weight_info|
             {
-                x.recorder.get_tensor_memory_value(weight_info.weight.as_value()).clone_owned()
+                x.recorder.get_tensor_memory_value(weight_info.as_value()).clone_owned()
             })
         };
 
@@ -941,7 +932,7 @@ where
 
         let weight_info_from = |recorder: &mut OperationsRecorder, value: SaveWeightType| -> WeightInfoPtr
         {
-            let weights = if discard_gradients
+            if discard_gradients
             {
                 recorder.set_new_tensor(value)
             } else
@@ -949,9 +940,7 @@ where
                 let gradient_shape = TensorShape{batch_size, ..value.shape()};
 
                 recorder.set_new_tensor_gradientable_full_shape(value, gradient_shape)
-            };
-
-            WeightInfoPtr{weight: weights}
+            }
         };
 
         let weights_ptr = WeightsFullContainer{
@@ -1113,7 +1102,7 @@ where
         let weights = self.weights_ptr.as_ref().unwrap();
 
         weights.iter_with_info()
-            .map(|x| x.map(|x| self.recorder.get_tensor_memory_value(x.weight.as_value()).clone_owned()))
+            .map(|x| x.map(|x| self.recorder.get_tensor_memory_value(x.as_value()).clone_owned()))
             .collect::<Vec<_>>()
     }
 
@@ -1156,8 +1145,6 @@ where
     {
         #[cfg(feature = "renderdocapi")]
         crate::RENDERDOC_API.begin_capture();
-
-        let inputs_count = input.len();
 
         self.feedforward_setup_dropout(&mut rng);
 
@@ -1287,7 +1274,7 @@ where
             let weights = self.recorder.set_new_tensor_gradientable_full_shape(initialize_orthogonal(current, previous), gradient_shape);
             self.recorder.name_diff_tensor(weights, name);
 
-            WeightInfoGeneric{weight: weights}
+            weights
         };
 
         let output_weights_ptr = create_weights("output_weights", sizes.hidden, sizes.output);
@@ -1306,7 +1293,7 @@ where
 
         self.optimizer_info = Some(weights_ptr.iter().map(|x|
         {
-            let shape = self.recorder.tensor_shape(x.weight.as_value());
+            let shape = self.recorder.tensor_shape(x.as_value());
 
             O::new(&mut self.recorder, shape.columns, shape.rows)
         }).collect());
@@ -1334,12 +1321,12 @@ where
             {
                 self.weights_ptr.as_ref().unwrap().iter().for_each(|weight|
                 {
-                    self.recorder.store_tensor_as_output(weight.weight.as_gradient().unwrap());
+                    self.recorder.store_tensor_as_output(weight.as_gradient().unwrap());
                 });
             }
 
             let optimizer_info = Some(Rc::new(RefCell::new(OptimizerInfo{
-                weights: self.weights_ptr.as_ref().unwrap().iter().map(|x| x.weight).collect(),
+                weights: self.weights_ptr.as_ref().unwrap().iter().cloned().collect(),
                 params: self.optimizer_info.as_ref().unwrap().iter().cloned().collect(),
                 gradient_clip,
                 batch_size: self.sizes.batch_size as u32,
@@ -1404,9 +1391,9 @@ where
         {
             let weights_ptr = self.weights_ptr.as_ref().unwrap();
 
-            let mut store_tensor = |weight: &WeightInfoGeneric<DiffTensorPtr>|
+            let mut store_tensor = |weight: &DiffTensorPtr|
             {
-                self.recorder.store_tensor_until_end(weight.weight.as_value());
+                self.recorder.store_tensor_until_end(weight.as_value());
             };
 
             store_tensor(&weights_ptr.output);
@@ -1420,7 +1407,7 @@ where
 
         self.weights_ptr.as_ref().unwrap().iter().for_each(|weight|
         {
-            self.recorder.store_tensor_as_output(weight.weight.as_value());
+            self.recorder.store_tensor_as_output(weight.as_value());
         });
     }
 
@@ -1432,9 +1419,9 @@ where
 
         let weights = self.weights_ptr.take().unwrap().map(|mut weight_info|
         {
-            if !store_gradient { weight_info.weight.clear_gradient(); }
+            if !store_gradient { weight_info.clear_gradient(); }
 
-            let weight = self.recorder.resolve_tensor_ptr(weight_info.weight.as_value());
+            let weight = self.recorder.resolve_tensor_ptr(weight_info.as_value());
 
             #[cfg(not(test))]
             {
@@ -1447,7 +1434,7 @@ where
                     weight,
                     gradient: (!_has_optimizer).then(||
                     {
-                        weight_info.weight.as_gradient().map(|g| self.recorder.resolve_tensor_ptr(g))
+                        weight_info.as_gradient().map(|g| self.recorder.resolve_tensor_ptr(g))
                     }).flatten()
                 }
             }
@@ -1649,7 +1636,7 @@ where
             {
                 if let Some(embeddings) = weights_ptr.embeddings.as_ref()
                 {
-                    return DiffInputType::Normal(self.recorder.matmul_onehotv(embeddings.input.weight, input.into_one_hot()));
+                    return DiffInputType::Normal(self.recorder.matmul_onehotv(embeddings.input, input.into_one_hot()));
                 }
 
                 match input
@@ -1714,7 +1701,7 @@ where
             .map(|output|
             {
                 let output_dropped = self.recorder.dropout(output, self.dropouts.dropout_probability);
-                let output = self.recorder.matmulv(weights.output.weight, output_dropped);
+                let output = self.recorder.matmulv(weights.output, output_dropped);
 
                 let output_activated = match self.activation_function
                 {
@@ -1726,7 +1713,7 @@ where
                 {
                     let output_activated_dropped = self.recorder.dropout(output_activated, self.dropouts.input_dropout_probability);
 
-                    self.recorder.matmulv(embeddings.output.weight, output_activated_dropped)
+                    self.recorder.matmulv(embeddings.output, output_activated_dropped)
                 }).unwrap_or(output_activated)
             })
     }
@@ -2195,8 +2182,8 @@ mod tests
 
         at_once.weights_ptr.as_ref().unwrap().iter().for_each(|x|
         {
-            at_once.recorder.store_tensor_until_end(x.weight.as_value());
-            at_once.recorder.store_tensor_as_output(x.weight.as_gradient().unwrap());
+            at_once.recorder.store_tensor_until_end(x.as_value());
+            at_once.recorder.store_tensor_as_output(x.as_gradient().unwrap());
         });
 
         at_once.recorder.gradient(output.unwrap().into());
@@ -2207,8 +2194,8 @@ mod tests
         at_once.weights = Some(at_once.weights_ptr.take().unwrap().map(|x|
         {
             WeightInfo{
-                weight: at_once.recorder.resolve_tensor_ptr(x.weight.as_value()),
-                gradient: Some(at_once.recorder.resolve_tensor_ptr(x.weight.as_gradient().unwrap()))
+                weight: at_once.recorder.resolve_tensor_ptr(x.as_value()),
+                gradient: Some(at_once.recorder.resolve_tensor_ptr(x.as_gradient().unwrap()))
             }
         }));
 
