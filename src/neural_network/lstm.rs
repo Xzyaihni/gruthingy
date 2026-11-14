@@ -18,18 +18,18 @@ use crate::{
 pub type Lstm<T> = WeightsContainer<T>;
 
 create_weights_container!{
-    (input_update, false, false, LayerSize::Input, LayerSize::Hidden),
-    (input_forget, false, true, LayerSize::Input, LayerSize::Hidden),
-    (input_output, false, false, LayerSize::Input, LayerSize::Hidden),
-    (input_memory, false, false, LayerSize::Input, LayerSize::Hidden),
-    (hidden_update, true, true, LayerSize::Hidden, LayerSize::Hidden),
-    (hidden_forget, true, true, LayerSize::Hidden, LayerSize::Hidden),
-    (hidden_output, true, true, LayerSize::Hidden, LayerSize::Hidden),
-    (hidden_memory, true, true, LayerSize::Hidden, LayerSize::Hidden),
-    (update_bias, false, false, LayerSize::One, LayerSize::Hidden),
-    (forget_bias, false, true, LayerSize::One, LayerSize::Hidden),
-    (output_bias, false, false, LayerSize::One, LayerSize::Hidden),
-    (memory_bias, false, false, LayerSize::One, LayerSize::Hidden)
+    (InputUpdate, LayerSize::Input, LayerSize::Hidden),
+    (InputForget, LayerSize::Input, LayerSize::Hidden),
+    (InputOutput, LayerSize::Input, LayerSize::Hidden),
+    (InputMemory, LayerSize::Input, LayerSize::Hidden),
+    (HiddenUpdate, LayerSize::Hidden, LayerSize::Hidden),
+    (HiddenForget, LayerSize::Hidden, LayerSize::Hidden),
+    (HiddenOutput, LayerSize::Hidden, LayerSize::Hidden),
+    (HiddenMemory, LayerSize::Hidden, LayerSize::Hidden),
+    (UpdateBias, LayerSize::One, LayerSize::Hidden),
+    (ForgetBias, LayerSize::One, LayerSize::Hidden),
+    (OutputBias, LayerSize::One, LayerSize::Hidden),
+    (MemoryBias, LayerSize::One, LayerSize::Hidden)
 }
 
 impl NetworkUnitNewable for Lstm<WeightInfoPtr>
@@ -61,10 +61,10 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
             }
         };
 
-        let update_gate_lhs = matmul_inputv_add(recorder, self.input_update, input, self.update_bias);
-        let forget_gate_lhs = matmul_inputv_add(recorder, self.input_forget, input, self.forget_bias);
-        let output_gate_lhs = matmul_inputv_add(recorder, self.input_output, input, self.output_bias);
-        let memory_gate_lhs = matmul_inputv_add(recorder, self.input_memory, input, self.memory_bias);
+        let update_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputUpdate), input, self.get(WeightIndex::UpdateBias));
+        let forget_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputForget), input, self.get(WeightIndex::ForgetBias));
+        let output_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputOutput), input, self.get(WeightIndex::OutputBias));
+        let memory_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputMemory), input, self.get(WeightIndex::MemoryBias));
 
         recorder.name_diff_tensor(update_gate_lhs, "update_gate_lhs");
         recorder.name_diff_tensor(forget_gate_lhs, "forget_gate_lhs");
@@ -80,10 +80,10 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
             recorder.add(gate, rhs)
         };
 
-        let update_gate_unactivated = do_gate(update_gate_lhs, self.hidden_update, previous_state[0]);
-        let forget_gate_unactivated = do_gate(forget_gate_lhs, self.hidden_forget, previous_state[0]);
-        let output_gate_unactivated = do_gate(output_gate_lhs, self.hidden_output, previous_state[0]);
-        let memory_gate_unactivated = do_gate(memory_gate_lhs, self.hidden_memory, previous_state[0]);
+        let update_gate_unactivated = do_gate(update_gate_lhs, self.get(WeightIndex::HiddenUpdate), previous_state[0]);
+        let forget_gate_unactivated = do_gate(forget_gate_lhs, self.get(WeightIndex::HiddenForget), previous_state[0]);
+        let output_gate_unactivated = do_gate(output_gate_lhs, self.get(WeightIndex::HiddenOutput), previous_state[0]);
+        let memory_gate_unactivated = do_gate(memory_gate_lhs, self.get(WeightIndex::HiddenMemory), previous_state[0]);
 
         let update_gate = recorder.sigmoid(update_gate_unactivated);
         let forget_gate = recorder.sigmoid(forget_gate_unactivated);
@@ -130,9 +130,11 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
 #[cfg(test)]
 mod tests
 {
+    use std::iter;
+
     use super::*;
 
-    use crate::neural_network::{close_enough, ShapedTensorIndex, LayerType, LayerSizes};
+    use crate::neural_network::{close_enough, ShapedTensorIndex, LayerType, LayerSizes, network::WeightInfoGeneric};
 
 
     fn assert_close_enough(a: f32, b: f32, epsilon: f32)
@@ -180,24 +182,42 @@ mod tests
         Output
         */
 
-        let lstm: WeightsContainer<WeightInfoPtr> = WeightsContainer
+        let mut weights = iter::repeat_n(WeightInfoGeneric{weight: DiffTensorPtr::undefined()}, WeightIndex::COUNT)
+            .collect::<Vec<_>>();
+
+        let mut set_one = |index: WeightIndex, name: &'static str, value: f32|
         {
+            weights[index as usize] = one_weight_info(name, value);
+        };
+
+        macro_rules! set_weights
+        {
+            ($($name:ident, $value:literal);+) =>
+            {
+                $(
+                set_one(WeightIndex::$name, stringify!($name), $value);
+                )+
+            }
+        }
+
+        set_weights!{
+            InputUpdate, 1.65;
+            InputForget, 1.63;
+            InputOutput, -0.19;
+            InputMemory, 0.94;
+            HiddenUpdate, 2.00;
+            HiddenForget, 2.70;
+            HiddenOutput, 4.38;
+            HiddenMemory, 1.41;
+            UpdateBias, 0.62;
+            ForgetBias, 1.62;
+            OutputBias, 0.59;
+            MemoryBias, -0.32
+        };
+
+        let lstm: WeightsContainer<WeightInfoPtr> = WeightsContainer{
             sizes: LayerSizes{hidden: 1, initial_input: 1, input: 1, output: 1, final_output: 1, layers: 1, batch_size: 1},
-
-            input_update: one_weight_info("input_update", 1.65),
-            input_forget: one_weight_info("input_forget", 1.63),
-            input_output: one_weight_info("input_output", -0.19),
-            input_memory: one_weight_info("input_memory", 0.94),
-
-            hidden_update: one_weight_info("hidden_update", 2.00),
-            hidden_forget: one_weight_info("hidden_forget", 2.70),
-            hidden_output: one_weight_info("hidden_output", 4.38),
-            hidden_memory: one_weight_info("hidden_memory", 1.41),
-
-            update_bias: one_weight_info("update_bias", 0.62),
-            forget_bias: one_weight_info("forget_bias", 1.62),
-            output_bias: one_weight_info("output_bias", 0.59),
-            memory_bias: one_weight_info("memory_bias", -0.32)
+            weights
         };
 
         let state = vec![

@@ -18,11 +18,11 @@ use crate::{
 pub type Star<T> = WeightsContainer<T>;
 
 create_weights_container!{
-    (input_z, false, false, LayerSize::Input, LayerSize::Hidden),
-    (input_x, false, false, LayerSize::Input, LayerSize::Hidden),
-    (hidden, true, true, LayerSize::Hidden, LayerSize::Hidden),
-    (z_bias, false, false, LayerSize::One, LayerSize::Hidden),
-    (k_bias, false, false, LayerSize::One, LayerSize::Hidden)
+    (InputZ, LayerSize::Input, LayerSize::Hidden),
+    (InputX, LayerSize::Input, LayerSize::Hidden),
+    (Hidden, LayerSize::Hidden, LayerSize::Hidden),
+    (ZBias, LayerSize::One, LayerSize::Hidden),
+    (KBias, LayerSize::One, LayerSize::Hidden)
 }
 
 impl NetworkUnitNewable for Star<WeightInfoPtr>
@@ -54,18 +54,18 @@ impl NetworkUnit for Star<WeightInfoPtr>
             }
         };
 
-        let z_unactivated = matmul_inputv_add(recorder, self.input_z, input, self.z_bias);
+        let z_unactivated = matmul_inputv_add(recorder, self.get(WeightIndex::InputZ), input, self.get(WeightIndex::ZBias));
         recorder.name_diff_tensor(z_unactivated, "z_unactivated");
 
         let z = recorder.tanh(z_unactivated);
         recorder.name_diff_tensor(z, "z");
 
-        let k_unactivated_lhs = matmul_inputv_add(recorder, self.input_x, input, self.k_bias);
+        let k_unactivated_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputX), input, self.get(WeightIndex::KBias));
         recorder.name_diff_tensor(k_unactivated_lhs, "k_unactivated_lhs");
 
         let previous_state_dropped = recorder.dropout(previous_state[0], dropout.hidden_probability);
 
-        let k_unactivated_rhs = recorder.matmulv(self.hidden.weight, previous_state_dropped);
+        let k_unactivated_rhs = recorder.matmulv(self.get(WeightIndex::Hidden).weight, previous_state_dropped);
 
         let k_unactivated = recorder.add(k_unactivated_lhs, k_unactivated_rhs);
         recorder.name_diff_tensor(k_unactivated, "k_unactivated");

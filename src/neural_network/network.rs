@@ -263,16 +263,13 @@ pub struct WeightsFullInfo<T>
     pub weights: T,
     pub previous_size: usize,
     pub this_size: usize,
-    pub name: &'static str,
-    pub is_hidden: bool,
-    pub is_bias: bool,
-    pub is_state_reliant: bool
+    pub name: &'static str
 }
 
 impl<T> WeightsFullInfo<T>
 {
     #[allow(dead_code)]
-    fn map<F, U>(self, f: F) -> WeightsFullInfo<U>
+    pub fn map<F, U>(self, f: F) -> WeightsFullInfo<U>
     where
         F: FnOnce(T) -> U
     {
@@ -280,9 +277,6 @@ impl<T> WeightsFullInfo<T>
             previous_size: self.previous_size,
             this_size: self.this_size,
             name: self.name,
-            is_hidden: self.is_hidden,
-            is_bias: self.is_bias,
-            is_state_reliant: self.is_state_reliant,
             weights: f(self.weights)
         }
     }
@@ -323,32 +317,25 @@ impl LayerSize
 #[macro_export]
 macro_rules! create_weights_container
 {
-    ($(($name:ident, $is_hidden:expr, $is_state_reliant:expr, $previous_size:expr, $this_size:expr)),+) =>
+    ($(($name:ident, $previous_size:expr, $this_size:expr)),+) =>
     {
-        #[allow(unused_imports)]
-        use $crate::neural_network::{
-            LayerType,
-            NewableLayer,
-            GenericUnit,
-            network::WeightsFullInfo
-        };
+        enum WeightIndex
+        {
+            $(
+                $name,
+            )+
+        }
 
+        impl WeightIndex
+        {
+            const COUNT: usize = 0 $(+ { stringify!($name); 1 })+;
+        }
 
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         pub struct WeightsContainer<T>
         {
             sizes: $crate::neural_network::LayerSizes,
-            $(
-                $name: T,
-            )+
-        }
-
-        impl<T> WeightsContainer<T>
-        {
-            pub const fn len() -> usize
-            {
-                0 $(+ { stringify!($name); 1 })+
-            }
+            weights: Vec<T>
         }
 
         impl WeightsContainer<$crate::neural_network::WeightInfoPtr>
@@ -357,8 +344,8 @@ macro_rules! create_weights_container
             {
                 use $crate::neural_network::{TensorShape, network::{initialize_orthogonal, WeightInfoGeneric, LayerSize}};
 
-                Self{sizes, $(
-                    $name: {
+                Self{sizes, weights: vec![$(
+                    {
                         let this_size = $this_size.into_number(sizes);
                         let previous_size = $previous_size.into_number(sizes);
 
@@ -387,99 +374,68 @@ macro_rules! create_weights_container
 
                         WeightInfoGeneric{weight: weights}
                     },
-                )+}
+                )+]
+                }
+            }
+
+            fn get(&self, index: WeightIndex) -> $crate::neural_network::WeightInfoPtr
+            {
+                self.weights[index as usize]
             }
         }
 
-        impl<T> GenericUnit<T> for WeightsContainer<T>
+        impl<T> $crate::neural_network::GenericUnit<T> for WeightsContainer<T>
         {
             type Unit<U> = WeightsContainer<U>;
 
-            fn sizes(&self) -> &LayerSizes
+            fn sizes(&self) -> &$crate::neural_network::LayerSizes
             {
                 &self.sizes
             }
 
-            fn iter_with_info<'a>(&'a self) -> impl Iterator<Item=WeightsFullInfo<&'a T>>
+            fn iter_with_info<'a>(&'a self) -> impl Iterator<Item=$crate::neural_network::network::WeightsFullInfo<&'a T>>
             where
                 T: 'a
             {
                 [
                     $(
-                        WeightsFullInfo{
-                            weights: &self.$name,
+                        $crate::neural_network::network::WeightsFullInfo{
+                            weights: &self.weights[WeightIndex::$name as usize],
                             this_size: $this_size.into_number(self.sizes),
                             previous_size: $previous_size.into_number(self.sizes),
-                            name: stringify!($name),
-                            is_hidden: $is_hidden,
-                            is_bias: matches!($previous_size, LayerSize::One),
-                            is_state_reliant: $is_state_reliant
+                            name: stringify!($name)
                         },
                     )+
                 ].into_iter()
             }
 
-            fn map<U, F>(self, mut f: F) -> WeightsContainer<U>
+            fn map<U, F>(self, f: F) -> WeightsContainer<U>
             where
                 F: FnMut(T) -> U
             {
                 WeightsContainer{
                     sizes: self.sizes,
-                    $(
-                        $name: f(self.$name),
-                    )+
+                    weights: self.weights.into_iter().map(f).collect()
                 }
             }
 
-            fn map_with_info<U, F>(self, mut f: F) -> WeightsContainer<U>
-            where
-                F: FnMut(WeightsFullInfo<T>) -> U
-            {
-                WeightsContainer{
-                    sizes: self.sizes,
-                    $(
-                        $name: f(WeightsFullInfo{
-                            weights: self.$name,
-                            this_size: $this_size.into_number(self.sizes),
-                            previous_size: $previous_size.into_number(self.sizes),
-                            name: stringify!($name),
-                            is_hidden: $is_hidden,
-                            is_bias: matches!($previous_size, LayerSize::One),
-                            is_state_reliant: $is_state_reliant
-                        }),
-                    )+
-                }
-            }
-
-            fn map_ref<U, F>(&self, mut f: F) -> WeightsContainer<U>
+            fn map_ref<U, F>(&self, f: F) -> WeightsContainer<U>
             where
                 F: FnMut(&T) -> U
             {
                 WeightsContainer{
                     sizes: self.sizes,
-                    $(
-                        $name: f(&self.$name),
-                    )+
+                    weights: self.weights.iter().map(f).collect()
                 }
             }
 
-            fn map_ref_with_info<U, F>(&self, mut f: F) -> WeightsContainer<U>
+            fn map_ref_with_info<U, F>(&self, f: F) -> WeightsContainer<U>
             where
-                F: FnMut(WeightsFullInfo<&T>) -> U
+                F: FnMut($crate::neural_network::network::WeightsFullInfo<&T>) -> U
             {
                 WeightsContainer{
                     sizes: self.sizes,
-                    $(
-                        $name: f(WeightsFullInfo{
-                            weights: &self.$name,
-                            this_size: $this_size.into_number(self.sizes),
-                            previous_size: $previous_size.into_number(self.sizes),
-                            name: stringify!($name),
-                            is_hidden: $is_hidden,
-                            is_bias: matches!($previous_size, LayerSize::One),
-                            is_state_reliant: $is_state_reliant
-                        }),
-                    )+
+                    weights: self.iter_with_info().map(f).collect()
                 }
             }
         }
@@ -487,45 +443,33 @@ macro_rules! create_weights_container
         impl<T> IntoIterator for WeightsContainer<T>
         {
             type Item = T;
-            type IntoIter = std::array::IntoIter<Self::Item, { WeightsContainer::<()>::len() }>;
+            type IntoIter = std::vec::IntoIter<Self::Item>;
 
             fn into_iter(self) -> Self::IntoIter
             {
-                [
-                    $(
-                        self.$name,
-                    )+
-                ].into_iter()
+                self.weights.into_iter()
             }
         }
 
         impl<'a, T> IntoIterator for &'a WeightsContainer<T>
         {
             type Item = &'a T;
-            type IntoIter = std::array::IntoIter<Self::Item, { WeightsContainer::<()>::len() }>;
+            type IntoIter = std::slice::Iter<'a, T>;
 
             fn into_iter(self) -> Self::IntoIter
             {
-                [
-                    $(
-                        &self.$name,
-                    )+
-                ].into_iter()
+                self.weights.iter()
             }
         }
 
         impl<'a, T> IntoIterator for &'a mut WeightsContainer<T>
         {
             type Item = &'a mut T;
-            type IntoIter = std::array::IntoIter<Self::Item, { WeightsContainer::<()>::len() }>;
+            type IntoIter = std::slice::IterMut<'a, T>;
 
             fn into_iter(self) -> Self::IntoIter
             {
-                [
-                    $(
-                        &mut self.$name,
-                    )+
-                ].into_iter()
+                self.weights.iter_mut()
             }
         }
     }
@@ -586,18 +530,12 @@ impl<T> EmbeddingsLayers<T>
             weights: &self.input,
             this_size: sizes.input,
             previous_size: sizes.initial_input,
-            name: "embeddings_input",
-            is_hidden: false,
-            is_bias: false,
-            is_state_reliant: false
+            name: "embeddings_input"
         }).chain(iter::once(WeightsFullInfo{
             weights: &self.output,
             this_size: sizes.final_output,
             previous_size: sizes.output,
-            name: "embeddings_output",
-            is_hidden: false,
-            is_bias: false,
-            is_state_reliant: false
+            name: "embeddings_output"
         }))
     }
 
@@ -733,10 +671,7 @@ impl<N: UnitFactory, T> WeightsFullContainer<N, T>
                 weights: &self.output,
                 this_size: sizes.output,
                 previous_size: sizes.hidden,
-                name: "output",
-                is_hidden: false,
-                is_bias: false,
-                is_state_reliant: false
+                name: "output"
             }))
     }
 
@@ -1028,7 +963,7 @@ where
                     output: weight_info_from(&mut recorder, embeddings.output)
                 }
             }),
-            layers: x.weights.layers.into_iter().map(|x| x.map_with_info(|WeightsFullInfo{weights: value, ..}|
+            layers: x.weights.layers.into_iter().map(|x| x.map(|value|
             {
                 weight_info_from(&mut recorder, value)
             })).collect()
@@ -1234,30 +1169,7 @@ where
             self.recorder.get_tensor_blocking(weight.gradient.unwrap()).as_ref().average_tensor()
         };
 
-        let gradients = if inputs_count == 1
-        {
-            let weights = self.weights.as_ref().unwrap();
-            WeightsFullContainer{
-                output: f(&weights.output),
-                embeddings: weights.embeddings.as_ref().map(|embeddings| embeddings.map_ref(f)),
-                layers: weights.layers.iter().map(|x|
-                {
-                    x.map_ref_with_info(|WeightsFullInfo{weights: weight, this_size, previous_size, is_state_reliant, ..}|
-                    {
-                        if is_state_reliant
-                        {
-                            LayerType::new(this_size, previous_size)
-                        } else
-                        {
-                            f(weight)
-                        }
-                    })
-                }).collect()
-            }
-        } else
-        {
-            self.weights.as_ref().unwrap().map_ref(f)
-        };
+        let gradients = self.weights.as_ref().unwrap().map_ref(f);
 
         #[cfg(feature = "renderdocapi")]
         crate::RENDERDOC_API.end_capture();
@@ -2325,15 +2237,15 @@ mod tests
                 }
             };
 
-            let g = |x: WeightsFullInfo<_>|
+            let g = |x: WeightsFullInfo<&_>|
             {
-                f(x.weights).unwrap_or_else(|| LayerType::new(x.this_size, x.previous_size))
+                f(*x.weights).unwrap_or_else(|| LayerType::new(x.this_size, x.previous_size))
             };
 
             WeightsFullContainer{
                 output: f(weights.output).unwrap(),
                 embeddings: weights.embeddings.map(|embeddings| embeddings.map(|x| f(x).unwrap())),
-                layers: weights.layers.into_iter().map(|x| x.map_with_info(g)).collect()
+                layers: weights.layers.into_iter().map(|x| x.map_ref_with_info(g)).collect()
             }
         };
 

@@ -7,6 +7,7 @@ use crate::{
         DiffTensorPtr,
         OneHotIndex,
         OneHotLayer,
+        LayerType,
         LayerSizes,
         DiffInputType,
         WeightInfoPtr,
@@ -20,15 +21,15 @@ use crate::{
 pub type EmbeddingUnit<T> = WeightsContainer<T>;
 
 create_weights_container!{
-    (weights, false, false, LayerSize::Input, LayerSize::Hidden),
-    (bias, false, false, LayerSize::One, LayerSize::Hidden)
+    (Weights, LayerSize::Input, LayerSize::Hidden),
+    (Bias, LayerSize::One, LayerSize::Hidden)
 }
 
 impl Embeddingsable for EmbeddingUnit<WeightInfoPtr>
 {
     fn embeddings(&self, recorder: &mut OperationsRecorder, input: OneHotIndex) -> DiffTensorPtr
     {
-        recorder.matmul_onehotv_add(self.weights.weight, input, self.bias.weight)
+        recorder.matmul_onehotv_add(self.get(WeightIndex::Weights).weight, input, self.get(WeightIndex::Bias).weight)
     }
 }
 
@@ -36,7 +37,8 @@ impl EmbeddingsableOwned for EmbeddingUnit<LayerType>
 {
     fn embeddings_calculate(&self, input: &OneHotLayer) -> LayerType
     {
-        self.weights.as_ref().matmul_onehotv_add(input, self.bias.as_ref().as_vector_ref())
+        self.weights[WeightIndex::Weights as usize].as_ref()
+            .matmul_onehotv_add(input, self.weights[WeightIndex::Bias as usize].as_ref().as_vector_ref())
     }
 }
 
