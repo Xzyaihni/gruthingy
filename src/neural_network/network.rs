@@ -294,6 +294,7 @@ pub struct LayerSizes
     pub batch_size: usize
 }
 
+#[derive(Clone, Copy)]
 pub enum LayerSize
 {
     Input,
@@ -344,34 +345,26 @@ macro_rules! create_weights_container
             {
                 use $crate::neural_network::{TensorShape, network::{initialize_orthogonal, LayerSize}};
 
-                Self{sizes, weights: vec![$(
+                let mut create_weights = |this_size: LayerSize, previous_size: LayerSize, name: &'static str|
+                {
+                    let shape = TensorShape{rows: this_size.into_number(sizes), columns: previous_size.into_number(sizes), batch_size: 1};
+                    let gradient_shape = TensorShape{batch_size: sizes.batch_size, ..shape};
+
+                    let weights = match previous_size
                     {
-                        let shape = TensorShape{rows: $this_size.into_number(sizes), columns: $previous_size.into_number(sizes), batch_size: 1};
-                        let gradient_shape = TensorShape{batch_size: sizes.batch_size, ..shape};
+                        LayerSize::One => $crate::neural_network::LayerType::repeat_full(shape, 0.0),
+                        _x => initialize_orthogonal(shape.rows, shape.columns)
+                    };
 
-                        let weights = match $previous_size
-                        {
-                            LayerSize::One =>
-                            {
-                                let bias = recorder.new_tensor_full_shape(shape, gradient_shape);
+                    let weights = recorder.set_new_tensor_gradientable_full_shape(weights, gradient_shape);
+                    recorder.name_diff_tensor(weights, name);
 
-                                recorder.set_tensor_ptr_zeroed(bias.as_value());
+                    weights
+                };
 
-                                bias
-                            },
-                            _x =>
-                            {
-                                let weights = initialize_orthogonal(shape.rows, shape.columns);
-
-                                recorder.set_new_tensor_gradientable_full_shape(weights, gradient_shape)
-                            }
-                        };
-
-                        recorder.name_diff_tensor(weights, stringify!($name));
-
-                        weights
-                    },
-                )+]
+                Self{
+                    sizes,
+                    weights: vec![$( create_weights($this_size, $previous_size, stringify!($name)), )+]
                 }
             }
 
