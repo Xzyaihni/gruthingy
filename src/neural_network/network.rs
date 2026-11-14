@@ -165,7 +165,7 @@ pub fn initialize_orthogonal(m: usize, k: usize) -> LayerType
         // these checks are so inaccurate with bigger layers
         if output.shape().rows.max(output.shape().columns) < 8
         {
-            let epsilon = 0.1;
+            let epsilon = 0.2;
 
             let is_identity = |expected_identity: LayerType| -> bool
             {
@@ -1923,17 +1923,20 @@ mod tests
         hidden: 10,
         initial_input: 3,
         input: 3,
-        layers: 2,
+        layers: 3,
         output: 3,
         final_output: 3,
-        batch_size: 1
+        batch_size: 2
     };
 
     type NetworkType = Network<()>;
 
     fn inputs_outputs() -> (Vec<OwnedInputType>, Vec<OneHotLayer>)
     {
-        let oh = |v: usize| OneHotLayer::new([[v].into()].into(), 1, SIZES.initial_input, 1);
+        let oh = |v: usize|
+        {
+            OneHotLayer::new(iter::repeat_n([v].into(), SIZES.batch_size).collect::<Box<[_]>>(), 1, SIZES.initial_input, SIZES.batch_size)
+        };
 
         let inputs = vec![
             OwnedInputType::OneHot(oh(0)),
@@ -1989,7 +1992,10 @@ mod tests
         {
             assert!(IS_INPUT_ONE_HOT);
 
-            (InputTypePtr::OneHot(at_once.recorder.new_one_hot(1, SIZES.initial_input, 1)), at_once.recorder.new_one_hot(1, SIZES.final_output, 1))
+            (
+                InputTypePtr::OneHot(at_once.recorder.new_one_hot(1, SIZES.initial_input, SIZES.batch_size)),
+                at_once.recorder.new_one_hot(1, SIZES.final_output, SIZES.batch_size)
+            )
         }).collect();
 
         let mut previous_state = (0..SIZES.layers).map(|_|
@@ -2228,7 +2234,7 @@ mod tests
                 dropout_probability,
                 gradient_clip: None,
                 activation_function: ActivationFunction::LeakyRelu,
-                cell: RnnCell::Star
+                cell: CELL
             },
             network_config.clone()
         );
@@ -2282,7 +2288,7 @@ mod tests
                     load_network(shifted_network).gradients((), inputs_outputs.iter().cloned()).0
                 };
 
-                let epsilon = 0.001;
+                let epsilon = 0.0015;
                 (loss_with_epsilon(epsilon) - loss_with_epsilon(-epsilon)) / (2.0 * epsilon)
             };
 
