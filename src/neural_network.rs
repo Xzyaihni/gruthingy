@@ -13,12 +13,11 @@ use std::{
 
 use serde::{Serialize, Deserialize};
 
-pub use crate::config::ActivationFunction;
+pub use crate::config::{Cell, ActivationFunction};
 
 #[allow(unused_imports)]
 use crate::{
     Config,
-    EmbeddingsUnitFactory,
     word_vectorizer::{
         ByteDictionary,
         CharDictionary,
@@ -30,13 +29,6 @@ use crate::{
         WordVectorizer,
         ReaderAdapter
     }
-};
-
-pub use network_unit::{
-    NetworkUnitNewable,
-    NetworkUnit,
-    GenericUnit,
-    UnitFactory
 };
 
 pub use network::{
@@ -85,17 +77,6 @@ pub use containers::{
 
 #[allow(unused_imports)]
 pub use network::{WeightInfo, WeightInfoPtr, WeightsFullInfo};
-
-#[allow(unused_imports)]
-use gru::Gru;
-
-#[allow(unused_imports)]
-use lstm::Lstm;
-
-#[allow(unused_imports)]
-use star::Star;
-
-pub use embedding_unit::EmbeddingUnit;
 
 mod network_unit;
 mod gru;
@@ -300,6 +281,42 @@ impl SerializeFormat for JsonFormat
         let value = serde_json::from_reader(reader)?;
 
         Ok(value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum RnnCell
+{
+    Simple,
+    Gru,
+    Lstm,
+    Star
+}
+
+impl From<Cell> for RnnCell
+{
+    fn from(cell: Cell) -> Self
+    {
+        match cell
+        {
+            Cell::Gru => RnnCell::Gru,
+            Cell::Lstm => RnnCell::Lstm,
+            Cell::Star => RnnCell::Star
+        }
+    }
+}
+
+impl RnnCell
+{
+    fn hidden_states(&self) -> usize
+    {
+        match self
+        {
+            Self::Simple => 0,
+            Self::Gru => 1,
+            Self::Lstm => 2,
+            Self::Star => 1
+        }
     }
 }
 
@@ -662,16 +679,11 @@ impl<'a, D: NetworkDictionary> Predictor<'a, D>
         }
     }
 
-    pub fn predict_into<N, O>(
+    pub fn predict_into<O>(
         self,
-        network: &mut Network<N, O>,
+        network: &mut Network<O>,
         mut out: impl Write
     )
-    where
-        N: UnitFactory,
-        N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
     {
         network.set_predict_mode();
 
@@ -705,12 +717,7 @@ impl<'a, D: NetworkDictionary> Predictor<'a, D>
         out.flush().unwrap();
     }
 
-    pub fn predict_bytes<N, O>(self, network: &mut Network<N, O>) -> Box<[u8]>
-    where
-        N: UnitFactory,
-        N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+    pub fn predict_bytes<O>(self, network: &mut Network<O>) -> Box<[u8]>
     {
         let mut predicted = Vec::with_capacity(self.predict_amount);
         self.predict_into(network, &mut predicted);
@@ -796,28 +803,23 @@ impl StepsNum
     }
 }
 
-trait FromGuesses<N: UnitFactory, O: Optimizer>
+trait FromGuesses<O: Optimizer>
 where
-    Self: Sized,
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>
+    Self: Sized
 {
     fn from_guesses(
-        network: &mut Network<N, O::WeightParam<OptimizerInfoPtr>>,
+        network: &mut Network<O::WeightParam<OptimizerInfoPtr>>,
         input_outputs: impl ExactSizeIterator<Item=(OwnedInputType, OneHotLayer)>,
         f: impl FnMut(usize, Self)
     );
 }
 
-impl<N, O> FromGuesses<N, O> for bool
+impl<O> FromGuesses<O> for bool
 where
-    N: UnitFactory,
-    O: Optimizer,
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
-    N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-    for<'a> &'a N::Unit<WeightInfoPtr>: IntoIterator<Item=&'a WeightInfoPtr>
+    O: Optimizer
 {
     fn from_guesses(
-        network: &mut Network<N, O::WeightParam<OptimizerInfoPtr>>,
+        network: &mut Network<O::WeightParam<OptimizerInfoPtr>>,
         input_outputs: impl ExactSizeIterator<Item=(OwnedInputType, OneHotLayer)>,
         f: impl FnMut(usize, Self)
     )
@@ -826,16 +828,12 @@ where
     }
 }
 
-impl<N, O> FromGuesses<N, O> for u32
+impl<O> FromGuesses<O> for u32
 where
-    N: UnitFactory,
-    O: Optimizer,
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
-    N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-    for<'a> &'a N::Unit<WeightInfoPtr>: IntoIterator<Item=&'a WeightInfoPtr>
+    O: Optimizer
 {
     fn from_guesses(
-        network: &mut Network<N, O::WeightParam<OptimizerInfoPtr>>,
+        network: &mut Network<O::WeightParam<OptimizerInfoPtr>>,
         input_outputs: impl ExactSizeIterator<Item=(OwnedInputType, OneHotLayer)>,
         f: impl FnMut(usize, Self)
     )
@@ -844,16 +842,12 @@ where
     }
 }
 
-impl<N, O> FromGuesses<N, O> for AccuracyCertaintyInfo
+impl<O> FromGuesses<O> for AccuracyCertaintyInfo
 where
-    N: UnitFactory,
-    O: Optimizer,
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
-    N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-    for<'a> &'a N::Unit<WeightInfoPtr>: IntoIterator<Item=&'a WeightInfoPtr>
+    O: Optimizer
 {
     fn from_guesses(
-        network: &mut Network<N, O::WeightParam<OptimizerInfoPtr>>,
+        network: &mut Network<O::WeightParam<OptimizerInfoPtr>>,
         input_outputs: impl ExactSizeIterator<Item=(OwnedInputType, OneHotLayer)>,
         f: impl FnMut(usize, Self)
     )
@@ -921,14 +915,12 @@ pub struct NeuralNetwork<NetworkType, O, D>
     sizes: LayerSizes
 }
 
-pub type EN<T> = <EmbeddingsUnitFactory as UnitFactory>::Unit<T>;
-
-impl<O, D> NeuralNetwork<Network<EmbeddingsUnitFactory, O::WeightParam<OptimizerInfoPtr>>, O, D>
+impl<O, D> NeuralNetwork<Network<O::WeightParam<OptimizerInfoPtr>>, O, D>
 where
     O: Optimizer,
     D: Clone
 {
-    pub fn without_optimizer(&self) -> NeuralNetwork<SaveNetwork<EmbeddingsUnitFactory, ()>, (), D>
+    pub fn without_optimizer(&self) -> NeuralNetwork<SaveNetwork<()>, (), D>
     {
         NeuralNetwork{
             dictionary: self.dictionary.clone(),
@@ -961,17 +953,15 @@ impl<N, O, D> NeuralNetwork<N, O, D>
     }
 }
 
-impl<N, O, D> NeuralNetwork<SaveNetwork<N, O::WeightParam<LayerType>>, O, D>
+impl<O, D> NeuralNetwork<SaveNetwork<O::WeightParam<LayerType>>, O, D>
 where
-    N: UnitFactory,
     O: Optimizer
 {
     pub fn load_data(path: &Path) -> Result<Self, <SaveFormat as SerializeFormat>::Error>
     where
         for<'de> O: Deserialize<'de>,
         for<'de> D: Deserialize<'de>,
-        for<'de> O::WeightParam<LayerType>: Deserialize<'de>,
-        for<'de> N::Unit<SaveWeightType>: Deserialize<'de>
+        for<'de> O::WeightParam<LayerType>: Deserialize<'de>
     {
         let reader = File::open(path)?;
 
@@ -982,8 +972,7 @@ where
     where
         O: Serialize,
         D: Serialize,
-        O::WeightParam<LayerType>: Serialize,
-        N::Unit<SaveWeightType>: Serialize
+        O::WeightParam<LayerType>: Serialize
     {
         eprintln!("saved network at {}", path.display());
 
@@ -992,17 +981,15 @@ where
         Ok(SaveFormat::serialize(BufWriter::new(writer), self).unwrap())
     }
 
-    pub fn into_embeddings_info(self) -> (D, SaveNetwork<N, O::WeightParam<LayerType>>)
+    pub fn into_embeddings_info(self) -> (D, SaveNetwork<O::WeightParam<LayerType>>)
     {
         (self.dictionary, self.network)
     }
 }
 
-impl<N, O, D> NeuralNetwork<Network<N, O::WeightParam<OptimizerInfoPtr>>, O, D>
+impl<O, D> NeuralNetwork<Network<O::WeightParam<OptimizerInfoPtr>>, O, D>
 where
-    N: UnitFactory,
     O: Optimizer,
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
     D: NetworkDictionary
 {
     pub fn new(
@@ -1012,9 +999,7 @@ where
         architecture: NetworkArchitecture
     ) -> Self
     where
-        O::WeightParam<OptimizerInfoPtr>: NewableLayer,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+        O::WeightParam<OptimizerInfoPtr>: NewableLayer
     {
         let gradient_clip = architecture.gradient_clip;
 
@@ -1030,12 +1015,9 @@ where
     pub fn reset(&mut self, config: NetworkConfigInfo, batch_size: usize)
     where
         D: Clone,
-        O::WeightParam<LayerType>: Clone,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<SaveWeightType>=N::Unit<SaveWeightType>>,
-        N::Unit<WeightInfo>: GenericUnit<WeightInfo, Unit<SaveWeightType>=N::Unit<SaveWeightType>>,
-        N::Unit<SaveWeightType>: GenericUnit<SaveWeightType, Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>
+        O::WeightParam<LayerType>: Clone
     {
-        let save_network: SaveNetwork<N, O::WeightParam<LayerType>> = SaveNetwork::from_network::<O, O::WeightParam<OptimizerInfoPtr>>(
+        let save_network: SaveNetwork<O::WeightParam<LayerType>> = SaveNetwork::from_network::<O, O::WeightParam<OptimizerInfoPtr>>(
             &self.network
         );
 
@@ -1046,14 +1028,11 @@ where
     where
         O: Serialize,
         D: Serialize + Clone,
-        O::WeightParam<LayerType>: Serialize + Clone,
-        N::Unit<SaveWeightType>: Serialize,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<SaveWeightType>=N::Unit<SaveWeightType>>,
-        N::Unit<WeightInfo>: GenericUnit<WeightInfo, Unit<SaveWeightType>=N::Unit<SaveWeightType>>
+        O::WeightParam<LayerType>: Serialize + Clone
     {
         let path = path.as_ref();
 
-        let save_network: NeuralNetwork<SaveNetwork<N, O::WeightParam<LayerType>>, O, D> = NeuralNetwork{
+        let save_network: NeuralNetwork<SaveNetwork<O::WeightParam<LayerType>>, O, D> = NeuralNetwork{
             dictionary: self.dictionary.clone(),
             network: SaveNetwork::from_network::<O, O::WeightParam<OptimizerInfoPtr>>(&self.network),
             optimizer: self.optimizer.clone(),
@@ -1073,9 +1052,7 @@ where
     where
         for<'de> O: Deserialize<'de>,
         for<'de> D: Deserialize<'de>,
-        for<'de> O::WeightParam<LayerType>: Deserialize<'de>,
-        for<'de> N::Unit<SaveWeightType>: Deserialize<'de>,
-        N::Unit<SaveWeightType>: GenericUnit<SaveWeightType, Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>
+        for<'de> O::WeightParam<LayerType>: Deserialize<'de>
     {
         let path = path.as_ref();
 
@@ -1093,7 +1070,7 @@ where
         })
     }
 
-    fn with_guesses<R, T: FromGuesses<N, O>>(
+    fn with_guesses<R, T: FromGuesses<O>>(
         &mut self,
         reader: R,
         mut f: impl FnMut(Box<[u8]>, T, Box<[u8]>)
@@ -1133,9 +1110,7 @@ where
     pub fn correct_guesses<R>(&mut self, reader: R, f: impl FnMut(Box<[u8]>, bool, Box<[u8]>))
     where
         R: Read,
-        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>
     {
         self.with_guesses(reader, f)
     }
@@ -1143,9 +1118,7 @@ where
     pub fn top_guesses<R>(&mut self, reader: R, f: impl FnMut(Box<[u8]>, u32, Box<[u8]>))
     where
         R: Read,
-        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>
     {
         self.with_guesses(reader, f)
     }
@@ -1153,9 +1126,7 @@ where
     pub fn certainty_guesses<R>(&mut self, reader: R, f: impl FnMut(Box<[u8]>, AccuracyCertaintyInfo, Box<[u8]>))
     where
         R: Read,
-        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>
     {
         self.with_guesses(reader, f)
     }
@@ -1169,9 +1140,7 @@ where
     ) -> f32
     where
         R: Read,
-        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>
     {
         let inputs = self.vectorized(reader);
 
@@ -1186,8 +1155,6 @@ where
         calculate_perplexity: bool
     ) -> f32
     where
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>,
         for<'b> InputOutputEmbeddingsIter<'b, OneHotEmbeddings, D>: ExactSizeIterator<Item=(OwnedInputType, OneHotLayer)>
     {
         let input_outputs = InputOutputEmbeddingsIter::new(&self.dictionary, inputs, &[0], inputs.len());
@@ -1265,9 +1232,6 @@ where
         R: Read,
         O::WeightParam<OptimizerInfoPtr>: Clone,
         for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfo>: IntoIterator<Item=&'b WeightInfo>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>,
         for<'b> InputOutputEmbeddingsIter<'b, EmbeddingType, D>: ExactSizeIterator<Item=(OwnedInputType, OneHotLayer)>
     {
         self.network.set_train_mode();
@@ -1415,9 +1379,7 @@ where
     )
     where
         R: Read,
-        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>
     {
         self.predict_inner(reader, amount, temperature, |predictor, network|
         {
@@ -1434,9 +1396,7 @@ where
     ) -> String
     where
         R: Read,
-        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>
     {
         let output = self.predict_inner(reader, amount, temperature, |predictor, network|
         {
@@ -1454,9 +1414,7 @@ where
     ) -> Box<[u8]>
     where
         R: Read,
-        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-        for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
+        for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>
     {
         self.predict_inner(reader, amount, temperature, |predictor, network|
         {
@@ -1474,7 +1432,7 @@ where
     where
         R: Read,
         for<'b> VectorizerType<'b, R, D>: Iterator<Item=VectorWord>,
-        F: FnOnce(Predictor<D>, &mut Network<N, O::WeightParam<OptimizerInfoPtr>>) -> T
+        F: FnOnce(Predictor<D>, &mut Network<O::WeightParam<OptimizerInfoPtr>>) -> T
     {
         let predictor = {
             // could do this without a collect but wheres the fun in that
@@ -1519,24 +1477,6 @@ mod tests
                     *correct
                 );
             });
-    }
-
-    struct GruUnitFactory;
-    impl UnitFactory for GruUnitFactory
-    {
-        type Unit<T> = Gru<T>;
-    }
-
-    struct LstmUnitFactory;
-    impl UnitFactory for LstmUnitFactory
-    {
-        type Unit<T> = Lstm<T>;
-    }
-
-    struct StarUnitFactory;
-    impl UnitFactory for StarUnitFactory
-    {
-        type Unit<T> = Star<T>;
     }
 
     type ThisDictionary = CharDictionary;
@@ -1681,7 +1621,7 @@ mod tests
             b"ab12ef34ab32ab5ef1abef".iter().copied()
         );
 
-        simple_data_overfit_with::<Sgd, _>(dictionary, 5000, TestStrategy::Bpe);
+        simple_data_overfit_with::<Sgd, _>(dictionary, 6000, TestStrategy::Bpe);
     }
 
     fn simple_data_overfit_with<OptimizerType: Optimizer, D: NetworkDictionary>(
@@ -1770,7 +1710,7 @@ mod tests
         let input_dropout_probability = if let TestStrategy::InputDropout(dropout) = strategy { dropout } else { 0.0 };
         let dropout_probability = if let TestStrategy::Dropout(dropout) = strategy { dropout } else { 0.0 };
 
-        type NetworkType<ThisUnit, OptimizerType> = Network<ThisUnit, <OptimizerType as Optimizer>::WeightParam<OptimizerInfoPtr>>;
+        type NetworkType<OptimizerType> = Network<<OptimizerType as Optimizer>::WeightParam<OptimizerInfoPtr>>;
 
         let start_config = NetworkConfigInfo{
             is_input_one_hot,
@@ -1811,53 +1751,43 @@ mod tests
 
         let activation_function = if let TestStrategy::Gelu = strategy { ActivationFunction::GaussianRelu } else { ActivationFunction::LeakyRelu };
 
+        let cell = match strategy
+        {
+            TestStrategy::Gru => RnnCell::Gru,
+            TestStrategy::Lstm => RnnCell::Lstm,
+            _ => RnnCell::Star
+        };
+
         let architecture = NetworkArchitecture{
             input_dropout_probability,
             dropout_probability,
             gradient_clip: clip,
-            activation_function
+            activation_function,
+            cell
         };
 
         let train_inputs = Cursor::new(inputs);
         let test_inputs = Cursor::new(test_input.clone());
 
-        macro_rules! with_unit
-        {
-            ($unit:ident) =>
-            {
-                {
-                    let mut network: NeuralNetwork<NetworkType<$unit, OptimizerType>, OptimizerType, _> = NeuralNetwork::new(
-                        dictionary,
-                        layer_sizes,
-                        start_config,
-                        architecture
-                    );
+        let mut network: NeuralNetwork<NetworkType<OptimizerType>, OptimizerType, _> = NeuralNetwork::new(
+            dictionary,
+            layer_sizes,
+            start_config,
+            architecture
+        );
 
-                    let last_train_loss = network.train::<OneHotEmbeddings, _>(info, train_inputs).unwrap();
+        let last_train_loss = network.train::<OneHotEmbeddings, _>(info, train_inputs).unwrap();
 
-                    network.reset(config.clone(), test_batches);
+        network.reset(config.clone(), test_batches);
 
-                    let test_loss = network.test_loss(test_inputs.clone(), None, false, false);
+        let test_loss = network.test_loss(test_inputs.clone(), None, false, false);
 
-                    network.reset(config, test_batches);
+        network.reset(config, test_batches);
 
-                    let accuracy = network.test_loss(test_inputs, None, true, false);
-
-                    (last_train_loss, test_loss as f64, accuracy)
-                }
-            }
-        }
-
-        let blows_up_my_compile_times = ();
-        let (last_loss, test_loss, accuracy) = match strategy
-        {
-            // TestStrategy::Lstm => with_unit!(LstmUnitFactory),
-            // TestStrategy::Gru => with_unit!(GruUnitFactory),
-            _ => with_unit!(StarUnitFactory)
-        };
+        let accuracy = network.test_loss(test_inputs, None, true, false);
 
         assert!(accuracy > 0.9);
 
-        (last_loss, test_loss)
+        (last_train_loss, test_loss as f64)
     }
 }

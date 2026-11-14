@@ -1,5 +1,3 @@
-use serde::{Serialize, Deserialize};
-
 use crate::{
     create_weights_container,
     neural_network::{
@@ -8,14 +6,11 @@ use crate::{
         DiffInputType,
         LayerSizes,
         WeightInfoPtr,
-        NetworkUnitNewable,
-        network::{NetworkOutput, LayerSize},
-        network_unit::{input_dropout, DropoutInfo, NetworkUnit}
+        network::{WeightsContainer, NetworkOutput, LayerSize},
+        network_unit::{input_dropout, DropoutInfo}
     }
 };
 
-
-pub type Star<T> = WeightsContainer<T>;
 
 create_weights_container!{
     (InputZ, LayerSize::Input, LayerSize::Hidden),
@@ -25,17 +20,17 @@ create_weights_container!{
     (KBias, LayerSize::One, LayerSize::Hidden)
 }
 
-impl NetworkUnitNewable for Star<WeightInfoPtr>
+impl WeightsContainer<WeightInfoPtr>
 {
-    fn new(recorder: &mut OperationsRecorder, sizes: LayerSizes) -> Self
+    pub fn new_star(recorder: &mut OperationsRecorder, sizes: LayerSizes) -> Self
     {
-        WeightsContainer::new_randomized(recorder, sizes)
+        WeightsContainer{
+            sizes,
+            weights: create_weights(recorder, sizes)
+        }
     }
-}
 
-impl NetworkUnit for Star<WeightInfoPtr>
-{
-    fn record_feedforward_unit(
+    pub fn record_feedforward_unit_star(
         &self,
         recorder: &mut OperationsRecorder,
         previous_state: &[DiffTensorPtr],
@@ -43,7 +38,7 @@ impl NetworkUnit for Star<WeightInfoPtr>
         dropout: &mut DropoutInfo
     ) -> NetworkOutput<Vec<DiffTensorPtr>, DiffTensorPtr>
     {
-        let matmul_inputv_add = |recorder: &mut OperationsRecorder, weights: WeightInfoPtr, input, bias: WeightInfoPtr|
+        let matmul_inputv_add = |recorder: &mut OperationsRecorder, weights: WeightInfoPtr, bias: WeightInfoPtr|
         {
             let dropped_input = input_dropout(recorder, input, dropout.input_probability);
 
@@ -54,18 +49,18 @@ impl NetworkUnit for Star<WeightInfoPtr>
             }
         };
 
-        let z_unactivated = matmul_inputv_add(recorder, self.get(WeightIndex::InputZ), input, self.get(WeightIndex::ZBias));
+        let z_unactivated = matmul_inputv_add(recorder, self.get(WeightIndex::InputZ as usize), self.get(WeightIndex::ZBias as usize));
         recorder.name_diff_tensor(z_unactivated, "z_unactivated");
 
         let z = recorder.tanh(z_unactivated);
         recorder.name_diff_tensor(z, "z");
 
-        let k_unactivated_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputX), input, self.get(WeightIndex::KBias));
+        let k_unactivated_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputX as usize), self.get(WeightIndex::KBias as usize));
         recorder.name_diff_tensor(k_unactivated_lhs, "k_unactivated_lhs");
 
         let previous_state_dropped = recorder.dropout(previous_state[0], dropout.hidden_probability);
 
-        let k_unactivated_rhs = recorder.matmulv(self.get(WeightIndex::Hidden), previous_state_dropped);
+        let k_unactivated_rhs = recorder.matmulv(self.get(WeightIndex::Hidden as usize), previous_state_dropped);
 
         let k_unactivated = recorder.add(k_unactivated_lhs, k_unactivated_rhs);
         recorder.name_diff_tensor(k_unactivated, "k_unactivated");
@@ -95,6 +90,4 @@ impl NetworkUnit for Star<WeightInfoPtr>
             output: h
         }
     }
-
-    fn hidden_states() -> usize { 1 }
 }

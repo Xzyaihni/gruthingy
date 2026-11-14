@@ -30,22 +30,15 @@ use neural_network::{
     PhiOtherSelectorRecordingIndex,
     TrainingInfo,
     NeuralNetwork,
-    UnitState,
     WeightsFullInfo,
     LayerType,
     SaveWeightType,
-    NetworkUnit,
-    NetworkUnitNewable,
     OptimizerInfoPtr,
-    GenericUnit,
     Optimizer,
     DiffTensor,
     DiffTensorPtr,
     WeightInfo,
     WeightInfoPtr,
-    UnitFactory,
-    NUnit,
-    EmbeddingUnit,
     NewableLayer,
     NEmbeddings,
     NOptimizer,
@@ -113,15 +106,7 @@ impl From<&Config> for SizesInfo
 }
 
 #[allow(dead_code)]
-struct NUnitFactory;
-
-impl UnitFactory for NUnitFactory
-{
-    type Unit<T> = NUnit<T>;
-}
-
-#[allow(dead_code)]
-type CurrentNetworkType = NeuralNetwork<Network<NUnitFactory, <NOptimizer as Optimizer>::WeightParam<OptimizerInfoPtr>>, NOptimizer, NDictionary>;
+type CurrentNetworkType = NeuralNetwork<Network<<NOptimizer as Optimizer>::WeightParam<OptimizerInfoPtr>>, NOptimizer, NDictionary>;
 
 fn load_network(
     config: &Config,
@@ -136,7 +121,7 @@ pub fn load_embeddings<O>(
     path: Option<&Path>,
     mut config: Option<&mut Config>,
     auto_create: bool
-) -> NeuralNetwork<Network<EmbeddingsUnitFactory, O::WeightParam<OptimizerInfoPtr>>, O, WordDictionary>
+) -> NeuralNetwork<Network<O::WeightParam<OptimizerInfoPtr>>, O, WordDictionary>
 where
     O: Optimizer + DeserializeOwned,
     for<'a> O::WeightParam<LayerType>: Serialize + Deserialize<'a>,
@@ -159,21 +144,16 @@ where
     load_network_with(path, config, sizes, auto_create)
 }
 
-fn load_network_with<N, O, D>(
+fn load_network_with<O, D>(
     path: &Path,
     config: Option<&Config>,
     sizes: Option<SizesInfo>,
     auto_create: bool
-) -> NeuralNetwork<Network<N, O::WeightParam<OptimizerInfoPtr>>, O, D>
+) -> NeuralNetwork<Network<O::WeightParam<OptimizerInfoPtr>>, O, D>
 where
     for<'de> O: Optimizer + Deserialize<'de>,
-    for<'de> N: UnitFactory,
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
     for<'de> O::WeightParam<LayerType>: Serialize + Deserialize<'de>,
     O::WeightParam<OptimizerInfoPtr>: NewableLayer,
-    for<'de> N::Unit<SaveWeightType>: GenericUnit<SaveWeightType, Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + Deserialize<'de>,
-    N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-    for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>,
     for<'de> D: NetworkDictionary + Deserialize<'de>
 {
     let print_optional_info = config.as_ref().map(|x| x.optional_info).unwrap_or(false);
@@ -252,7 +232,8 @@ where
                 input_dropout_probability: config.input_dropout_probability,
                 dropout_probability: config.dropout_probability,
                 gradient_clip: config.gradient_clip,
-                activation_function: config.activation_function
+                activation_function: config.activation_function,
+                cell: config.cell.into()
             }
         )
     } else
@@ -734,27 +715,14 @@ fn create_bpe(config: &Config)
     eprintln!("created bpe dictionary at {}", config.dictionary_path.display());
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct EmbeddingsUnitFactory;
-
-impl UnitFactory for EmbeddingsUnitFactory
-{
-    type Unit<T> = EmbeddingUnit<T>;
-}
-
-fn try_save_network<N, O, D>(
-    network: &NeuralNetwork<Network<N, O::WeightParam<OptimizerInfoPtr>>, O, D>,
+fn try_save_network<O, D>(
+    network: &NeuralNetwork<Network<O::WeightParam<OptimizerInfoPtr>>, O, D>,
     path: &PathBuf
 )
 where
-    N: UnitFactory,
     O: Optimizer + Serialize,
     D: NetworkDictionary + Serialize + Clone,
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
-    O::WeightParam<LayerType>: Serialize + Clone,
-    N::Unit<SaveWeightType>: Serialize,
-    N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<SaveWeightType>=N::Unit<SaveWeightType>>,
-    N::Unit<WeightInfo>: Clone + GenericUnit<WeightInfo, Unit<SaveWeightType>=N::Unit<SaveWeightType>>
+    O::WeightParam<LayerType>: Serialize + Clone
 {
     if let Err(err) = network.save(path)
     {
@@ -771,7 +739,7 @@ fn train_embeddings(mut config: Config)
     );
 
     let run_this = |
-        network: &mut NeuralNetwork<Network<EmbeddingsUnitFactory, <NOptimizer as Optimizer>::WeightParam<OptimizerInfoPtr>>, NOptimizer, WordDictionary>,
+        network: &mut NeuralNetwork<Network<<NOptimizer as Optimizer>::WeightParam<OptimizerInfoPtr>>, NOptimizer, WordDictionary>,
         training_info
     |
     {
@@ -787,7 +755,7 @@ fn train_embeddings(mut config: Config)
         ..TrainingInfo::from(&config)
     };
 
-    let try_save_raw_network = |raw_network: &NeuralNetwork<SaveNetwork<_, _>, _, _>, path: &Path|
+    let try_save_raw_network = |raw_network: &NeuralNetwork<SaveNetwork<_>, _, _>, path: &Path|
     {
         if let Err(err) = raw_network.save_data(path)
         {
@@ -813,7 +781,7 @@ fn train_embeddings(mut config: Config)
 
 fn closest_embeddings(config: Config)
 {
-    let mut network: NeuralNetwork<SaveNetwork<_, ()>, (), _> = {
+    let mut network: NeuralNetwork<SaveNetwork<()>, (), _> = {
         let path = config.embeddings_path.as_ref();
 
         NeuralNetwork::load_data(path).unwrap_or_else(|err|
@@ -824,13 +792,13 @@ fn closest_embeddings(config: Config)
 
     let input = config.get_input();
 
-    let to_vector_word = |network: &NeuralNetwork<SaveNetwork<_, _>, _, WordDictionary>, s|
+    let to_vector_word = |network: &NeuralNetwork<SaveNetwork<_>, _, WordDictionary>, s|
     {
         network.dictionary().str_to_word(s)
             .unwrap_or_else(|| complain(format!("\"{input}\" isnt a valid word")))
     };
 
-    let embeddings_of = |network: &mut NeuralNetwork<SaveNetwork<_, _>, _, WordDictionary>, word|
+    let embeddings_of = |network: &mut NeuralNetwork<SaveNetwork<_>, _, WordDictionary>, word|
     {
         let input = network.dictionary().words_to_layer([word]);
 

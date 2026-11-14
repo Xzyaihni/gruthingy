@@ -1,5 +1,3 @@
-use serde::{Serialize, Deserialize};
-
 use crate::{
     create_weights_container,
     neural_network::{
@@ -8,14 +6,11 @@ use crate::{
         DiffInputType,
         LayerSizes,
         WeightInfoPtr,
-        NetworkUnitNewable,
-        network::{NetworkOutput, LayerSize},
-        network_unit::{input_dropout, DropoutInfo, NetworkUnit}
+        network::{WeightsContainer, NetworkOutput, LayerSize},
+        network_unit::{input_dropout, DropoutInfo}
     }
 };
 
-
-pub type Gru<T> = WeightsContainer<T>;
 
 create_weights_container!{
     (InputUpdate, LayerSize::Input, LayerSize::Hidden),
@@ -29,17 +24,17 @@ create_weights_container!{
     (ActivationBias, LayerSize::One, LayerSize::Hidden)
 }
 
-impl NetworkUnitNewable for Gru<WeightInfoPtr>
+impl WeightsContainer<WeightInfoPtr>
 {
-    fn new(recorder: &mut OperationsRecorder, sizes: LayerSizes) -> Self
+    pub fn new_gru(recorder: &mut OperationsRecorder, sizes: LayerSizes) -> Self
     {
-        WeightsContainer::new_randomized(recorder, sizes)
+        WeightsContainer{
+            sizes,
+            weights: create_weights(recorder, sizes)
+        }
     }
-}
 
-impl NetworkUnit for Gru<WeightInfoPtr>
-{
-    fn record_feedforward_unit(
+    pub fn record_feedforward_unit_gru(
         &self,
         recorder: &mut OperationsRecorder,
         previous_state: &[DiffTensorPtr],
@@ -47,7 +42,7 @@ impl NetworkUnit for Gru<WeightInfoPtr>
         dropout: &mut DropoutInfo
     ) -> NetworkOutput<Vec<DiffTensorPtr>, DiffTensorPtr>
     {
-        let matmul_inputv_add = |recorder: &mut OperationsRecorder, weights: WeightInfoPtr, input, bias: WeightInfoPtr|
+        let matmul_inputv_add = |recorder: &mut OperationsRecorder, weights: WeightInfoPtr, bias: WeightInfoPtr|
         {
             let dropped_input = input_dropout(recorder, input, dropout.input_probability);
 
@@ -58,9 +53,9 @@ impl NetworkUnit for Gru<WeightInfoPtr>
             }
         };
 
-        let update_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputUpdate), input, self.get(WeightIndex::UpdateBias));
-        let reset_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputReset), input, self.get(WeightIndex::ResetBias));
-        let activation_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputActivation), input, self.get(WeightIndex::ActivationBias));
+        let update_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputUpdate as usize), self.get(WeightIndex::UpdateBias as usize));
+        let reset_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputReset as usize), self.get(WeightIndex::ResetBias as usize));
+        let activation_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputActivation as usize), self.get(WeightIndex::ActivationBias as usize));
 
         recorder.name_diff_tensor(update_gate_lhs, "update_gate_lhs");
         recorder.name_diff_tensor(reset_gate_lhs, "reset_gate_lhs");
@@ -75,8 +70,8 @@ impl NetworkUnit for Gru<WeightInfoPtr>
             recorder.add(gate, rhs)
         };
 
-        let update_gate_unactivated = do_gate(update_gate_lhs, self.get(WeightIndex::HiddenUpdate));
-        let reset_gate_unactivated = do_gate(reset_gate_lhs, self.get(WeightIndex::HiddenReset));
+        let update_gate_unactivated = do_gate(update_gate_lhs, self.get(WeightIndex::HiddenUpdate as usize));
+        let reset_gate_unactivated = do_gate(reset_gate_lhs, self.get(WeightIndex::HiddenReset as usize));
 
         let update_gate = recorder.sigmoid(update_gate_unactivated);
         let reset_gate = recorder.sigmoid(reset_gate_unactivated);
@@ -88,7 +83,7 @@ impl NetworkUnit for Gru<WeightInfoPtr>
 
         let activation_reset_dropped = recorder.dropout(activation_reset,dropout.hidden_probability);
 
-        let activation_gate_rhs = recorder.matmulv(self.get(WeightIndex::HiddenActivation), activation_reset_dropped);
+        let activation_gate_rhs = recorder.matmulv(self.get(WeightIndex::HiddenActivation as usize), activation_reset_dropped);
 
         let activation_gate_unactivated = recorder.add(activation_gate_lhs, activation_gate_rhs);
 
@@ -109,6 +104,4 @@ impl NetworkUnit for Gru<WeightInfoPtr>
             output: state
         }
     }
-
-    fn hidden_states() -> usize { 1 }
 }

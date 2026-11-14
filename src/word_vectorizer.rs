@@ -20,7 +20,7 @@ use unicode_reader::CodePoints;
 
 use serde::{Serialize, Deserialize};
 
-use crate::{complain, EmbeddingsUnitFactory, NeuralNetwork};
+use crate::{complain, NeuralNetwork};
 
 use super::neural_network::{
     LayerType,
@@ -1152,7 +1152,7 @@ impl NetworkDictionary for BpeDictionary
 pub struct EmbeddingsDictionary
 {
     word_dictionary: WordDictionary,
-    network: SaveNetwork<EmbeddingsUnitFactory, ()>,
+    network: SaveNetwork<()>,
     embeddings_size: usize
 }
 
@@ -1180,7 +1180,7 @@ impl NetworkDictionary for EmbeddingsDictionary
             _ => unreachable!()
         };
 
-        let neural_network: NeuralNetwork<SaveNetwork<_, ()>, (), _> = NeuralNetwork::load_data(path.as_ref()).unwrap_or_else(|err|
+        let neural_network: NeuralNetwork<SaveNetwork<()>, (), _> = NeuralNetwork::load_data(path.as_ref()).unwrap_or_else(|err|
         {
             complain(format!("could not load embeddings at {} ({err})", path.display()))
         });

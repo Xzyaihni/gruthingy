@@ -1,5 +1,3 @@
-use serde::{Serialize, Deserialize};
-
 use crate::{
     create_weights_container,
     neural_network::{
@@ -8,14 +6,11 @@ use crate::{
         WeightInfoPtr,
         LayerSizes,
         OperationsRecorder,
-        NetworkUnitNewable,
-        network::{NetworkOutput, LayerSize},
-        network_unit::{input_dropout, DropoutInfo, NetworkUnit}
+        network::{WeightsContainer, NetworkOutput, LayerSize},
+        network_unit::{input_dropout, DropoutInfo}
     }
 };
 
-
-pub type Lstm<T> = WeightsContainer<T>;
 
 create_weights_container!{
     (InputUpdate, LayerSize::Input, LayerSize::Hidden),
@@ -32,17 +27,17 @@ create_weights_container!{
     (MemoryBias, LayerSize::One, LayerSize::Hidden)
 }
 
-impl NetworkUnitNewable for Lstm<WeightInfoPtr>
+impl WeightsContainer<WeightInfoPtr>
 {
-    fn new(recorder: &mut OperationsRecorder, sizes: LayerSizes) -> Self
+    pub fn new_lstm(recorder: &mut OperationsRecorder, sizes: LayerSizes) -> Self
     {
-        WeightsContainer::new_randomized(recorder, sizes)
+        WeightsContainer{
+            sizes,
+            weights: create_weights(recorder, sizes)
+        }
     }
-}
 
-impl NetworkUnit for Lstm<WeightInfoPtr>
-{
-    fn record_feedforward_unit(
+    pub fn record_feedforward_unit_lstm(
         &self,
         recorder: &mut OperationsRecorder,
         previous_state: &[DiffTensorPtr],
@@ -50,7 +45,7 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
         dropout: &mut DropoutInfo
     ) -> NetworkOutput<Vec<DiffTensorPtr>, DiffTensorPtr>
     {
-        let matmul_inputv_add = |recorder: &mut OperationsRecorder, weights: WeightInfoPtr, input, bias: WeightInfoPtr|
+        let matmul_inputv_add = |recorder: &mut OperationsRecorder, weights: WeightInfoPtr, bias: WeightInfoPtr|
         {
             let dropped_input = input_dropout(recorder, input, dropout.input_probability);
 
@@ -61,10 +56,10 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
             }
         };
 
-        let update_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputUpdate), input, self.get(WeightIndex::UpdateBias));
-        let forget_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputForget), input, self.get(WeightIndex::ForgetBias));
-        let output_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputOutput), input, self.get(WeightIndex::OutputBias));
-        let memory_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputMemory), input, self.get(WeightIndex::MemoryBias));
+        let update_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputUpdate as usize), self.get(WeightIndex::UpdateBias as usize));
+        let forget_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputForget as usize), self.get(WeightIndex::ForgetBias as usize));
+        let output_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputOutput as usize), self.get(WeightIndex::OutputBias as usize));
+        let memory_gate_lhs = matmul_inputv_add(recorder, self.get(WeightIndex::InputMemory as usize), self.get(WeightIndex::MemoryBias as usize));
 
         recorder.name_diff_tensor(update_gate_lhs, "update_gate_lhs");
         recorder.name_diff_tensor(forget_gate_lhs, "forget_gate_lhs");
@@ -80,10 +75,10 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
             recorder.add(gate, rhs)
         };
 
-        let update_gate_unactivated = do_gate(update_gate_lhs, self.get(WeightIndex::HiddenUpdate), previous_state[0]);
-        let forget_gate_unactivated = do_gate(forget_gate_lhs, self.get(WeightIndex::HiddenForget), previous_state[0]);
-        let output_gate_unactivated = do_gate(output_gate_lhs, self.get(WeightIndex::HiddenOutput), previous_state[0]);
-        let memory_gate_unactivated = do_gate(memory_gate_lhs, self.get(WeightIndex::HiddenMemory), previous_state[0]);
+        let update_gate_unactivated = do_gate(update_gate_lhs, self.get(WeightIndex::HiddenUpdate as usize), previous_state[0]);
+        let forget_gate_unactivated = do_gate(forget_gate_lhs, self.get(WeightIndex::HiddenForget as usize), previous_state[0]);
+        let output_gate_unactivated = do_gate(output_gate_lhs, self.get(WeightIndex::HiddenOutput as usize), previous_state[0]);
+        let memory_gate_unactivated = do_gate(memory_gate_lhs, self.get(WeightIndex::HiddenMemory as usize), previous_state[0]);
 
         let update_gate = recorder.sigmoid(update_gate_unactivated);
         let forget_gate = recorder.sigmoid(forget_gate_unactivated);
@@ -123,8 +118,6 @@ impl NetworkUnit for Lstm<WeightInfoPtr>
             output: hidden_copy
         }
     }
-
-    fn hidden_states() -> usize { 2 }
 }
 
 #[cfg(test)]
@@ -134,7 +127,7 @@ mod tests
 
     use super::*;
 
-    use crate::neural_network::{close_enough, ShapedTensorIndex, LayerType, LayerSizes};
+    use crate::neural_network::{close_enough, RnnCell, ShapedTensorIndex, LayerType, LayerSizes, WeightsFullInfo};
 
 
     fn assert_close_enough(a: f32, b: f32, epsilon: f32)
@@ -161,7 +154,12 @@ mod tests
             let weight = one_weight(&mut recorder, value);
             recorder.name_diff_tensor(weight, name);
 
-            weight
+            WeightsFullInfo{
+                weights: weight,
+                previous_size: 1,
+                this_size: 1,
+                name: name.to_owned()
+            }
         };
 
         /*
@@ -180,7 +178,12 @@ mod tests
         Output
         */
 
-        let mut weights = iter::repeat_n(DiffTensorPtr::undefined(), WeightIndex::COUNT).collect::<Vec<_>>();
+        let mut weights = iter::repeat_n(WeightsFullInfo{
+            weights: DiffTensorPtr::undefined(),
+            previous_size: 0,
+            this_size: 0,
+            name: String::new()
+        }, 12).collect::<Vec<_>>();
 
         let mut set_one = |index: WeightIndex, name: &'static str, value: f32|
         {
@@ -232,7 +235,7 @@ mod tests
                 hidden_probability: 0.0
             };
 
-            let output = lstm.record_feedforward_unit(&mut recorder, &state, DiffInputType::Normal(input), &mut dropout_info);
+            let output = lstm.record_feedforward_unit(&mut recorder, &state, DiffInputType::Normal(input), &mut dropout_info, RnnCell::Lstm);
 
             NetworkOutput{
                 state: output.state,

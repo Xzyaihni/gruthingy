@@ -5,17 +5,12 @@
 #[allow(unused_imports)]
 use std::{process, io::Cursor, path::Path};
 
-use serde::{Serialize, Deserialize};
-
 #[allow(unused_imports)]
 use neural_network::{
     NetworkConfigInfo,
     NeuralNetwork,
-    NUnit,
     NOptimizer,
     NDictionary,
-    UnitFactory,
-    EmbeddingUnit,
     OptimizerInfoPtr,
     Optimizer,
     Network
@@ -37,32 +32,6 @@ mod renderdocapi;
 pub mod neural_network;
 
 
-#[allow(dead_code)]
-#[derive(Serialize, Deserialize)]
-struct NUnitFactory;
-
-impl UnitFactory for NUnitFactory
-{
-    type Unit<T> = NUnit<T>;
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct EmbeddingsUnitFactory;
-
-impl UnitFactory for EmbeddingsUnitFactory
-{
-    type Unit<T> = EmbeddingUnit<T>;
-}
-
-pub fn load_embeddings<O>(
-    _path: Option<&Path>,
-    _config: Option<&mut Config>,
-    _auto_create: bool
-) -> NeuralNetwork<EmbeddingsUnitFactory, O, WordDictionary>
-{
-    unreachable!()
-}
-
 pub fn complain<S>(message: S) -> !
 where
     S: Into<String>
@@ -83,7 +52,7 @@ pub fn predict(path: impl AsRef<Path>, text: String, amount: usize, temperature:
         print_optional_info: false
     };
 
-    type NeuralNetworkType = NeuralNetwork<Network<NUnitFactory, <NOptimizer as Optimizer>::WeightParam<OptimizerInfoPtr>>, NOptimizer, NDictionary>;
+    type NeuralNetworkType = NeuralNetwork<Network<<NOptimizer as Optimizer>::WeightParam<OptimizerInfoPtr>>, NOptimizer, NDictionary>;
 
     let mut network: NeuralNetworkType = NeuralNetwork::load(network_config, 1, path).unwrap_or_else(|err|
     {

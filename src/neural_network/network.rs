@@ -4,41 +4,35 @@ use std::{
     iter,
     rc::Rc,
     cell::RefCell,
-    fmt::{self, Debug},
+    fmt::Debug,
     cmp::Ordering
 };
 
 use serde::{Serialize, Deserialize};
 
-use crate::{
-    EmbeddingsUnitFactory,
-    neural_network::{
-        OperationsRecorder,
-        TensorShape,
-        Softmaxer,
-        NetworkUnitNewable,
-        DiffTensor,
-        DiffTensorPtr,
-        LoopIndex,
-        LoopInputs,
-        ShapedTensorIndex,
-        OneHotLayer,
-        OneHotIndex,
-        InputTypePtr,
-        DiffInputType,
-        OwnedInputType,
-        LayerType,
-        NetworkUnit,
-        NewableLayer,
-        GenericUnit,
-        Optimizer,
-        OptimizerInfo,
-        UnitFactory,
-        OptimizerInfoPtr,
-        ActivationFunction,
-        USE_EMBEDDING_LAYER,
-        network_unit::{DropoutInfo, EmbeddingsableOwned}
-    }
+use crate::neural_network::{
+    RnnCell,
+    OperationsRecorder,
+    TensorShape,
+    Softmaxer,
+    DiffTensor,
+    DiffTensorPtr,
+    LoopIndex,
+    LoopInputs,
+    ShapedTensorIndex,
+    OneHotLayer,
+    OneHotIndex,
+    InputTypePtr,
+    DiffInputType,
+    OwnedInputType,
+    LayerType,
+    NewableLayer,
+    Optimizer,
+    OptimizerInfo,
+    OptimizerInfoPtr,
+    ActivationFunction,
+    USE_EMBEDDING_LAYER,
+    network_unit::DropoutInfo
 };
 
 #[allow(unused_imports)]
@@ -257,18 +251,48 @@ pub fn initialize_orthogonal(m: usize, k: usize) -> LayerType
     output
 }
 
-#[derive(Debug, PartialEq)]
+pub fn create_weights_one(
+    recorder: &mut OperationsRecorder,
+    sizes: LayerSizes,
+    this_size_layer: LayerSize,
+    previous_size_layer: LayerSize,
+    name: &'static str
+) -> WeightsFullInfo<WeightInfoPtr>
+{
+    let this_size = this_size_layer.into_number(sizes);
+    let previous_size = previous_size_layer.into_number(sizes);
+
+    let shape = TensorShape{rows: this_size, columns: previous_size, batch_size: 1};
+    let gradient_shape = TensorShape{batch_size: sizes.batch_size, ..shape};
+
+    let weights = match previous_size_layer
+    {
+        LayerSize::One => LayerType::repeat_full(shape, 0.0),
+        _x => initialize_orthogonal(shape.rows, shape.columns)
+    };
+
+    let weights = recorder.set_new_tensor_gradientable_full_shape(weights, gradient_shape);
+    recorder.name_diff_tensor(weights, name);
+
+    WeightsFullInfo{
+        weights,
+        previous_size,
+        this_size,
+        name: name.to_owned()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WeightsFullInfo<T>
 {
     pub weights: T,
     pub previous_size: usize,
     pub this_size: usize,
-    pub name: &'static str
+    pub name: String
 }
 
 impl<T> WeightsFullInfo<T>
 {
-    #[allow(dead_code)]
     pub fn map<F, U>(self, f: F) -> WeightsFullInfo<U>
     where
         F: FnOnce(T) -> U
@@ -278,6 +302,18 @@ impl<T> WeightsFullInfo<T>
             this_size: self.this_size,
             name: self.name,
             weights: f(self.weights)
+        }
+    }
+
+    pub fn map_ref<F, U>(&self, f: F) -> WeightsFullInfo<U>
+    where
+        F: FnOnce(&T) -> U
+    {
+        WeightsFullInfo{
+            previous_size: self.previous_size,
+            this_size: self.this_size,
+            name: self.name.clone(),
+            weights: f(&self.weights)
         }
     }
 }
@@ -327,141 +363,115 @@ macro_rules! create_weights_container
             )+
         }
 
-        impl WeightIndex
+        fn create_weights(
+            recorder: &mut OperationsRecorder,
+            sizes: $crate::neural_network::LayerSizes
+        ) -> Vec<$crate::neural_network::network::WeightsFullInfo<$crate::neural_network::WeightInfoPtr>>
         {
-            const COUNT: usize = 0 $(+ { stringify!($name); 1 })+;
+            vec![$( $crate::neural_network::network::create_weights_one(recorder, sizes, $this_size, $previous_size, stringify!($name)), )+]
         }
+    }
+}
 
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        pub struct WeightsContainer<T>
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeightsContainer<T>
+{
+    pub sizes: LayerSizes,
+    pub weights: Vec<WeightsFullInfo<T>>
+}
+
+impl WeightsContainer<WeightInfoPtr>
+{
+    pub fn get(&self, index: usize) -> WeightInfoPtr
+    {
+        self.weights[index].weights
+    }
+
+    pub fn new(recorder: &mut OperationsRecorder, sizes: LayerSizes, cell: RnnCell) -> Self
+    {
+        match cell
         {
-            sizes: $crate::neural_network::LayerSizes,
-            weights: Vec<T>
+            RnnCell::Simple => Self::new_simple(recorder, sizes),
+            RnnCell::Gru => Self::new_gru(recorder, sizes),
+            RnnCell::Lstm => Self::new_lstm(recorder, sizes),
+            RnnCell::Star => Self::new_star(recorder, sizes)
         }
+    }
 
-        impl WeightsContainer<$crate::neural_network::WeightInfoPtr>
+    pub fn record_feedforward_unit(
+        &self,
+        recorder: &mut OperationsRecorder,
+        previous_state: &[DiffTensorPtr],
+        input: DiffInputType,
+        dropout: &mut DropoutInfo,
+        cell: RnnCell
+    ) -> NetworkOutput<Vec<DiffTensorPtr>, DiffTensorPtr>
+    {
+        match cell
         {
-            pub fn new_randomized(recorder: &mut OperationsRecorder, sizes: $crate::neural_network::LayerSizes) -> Self
-            {
-                use $crate::neural_network::{TensorShape, network::{initialize_orthogonal, LayerSize}};
-
-                let mut create_weights = |this_size: LayerSize, previous_size: LayerSize, name: &'static str|
-                {
-                    let shape = TensorShape{rows: this_size.into_number(sizes), columns: previous_size.into_number(sizes), batch_size: 1};
-                    let gradient_shape = TensorShape{batch_size: sizes.batch_size, ..shape};
-
-                    let weights = match previous_size
-                    {
-                        LayerSize::One => $crate::neural_network::LayerType::repeat_full(shape, 0.0),
-                        _x => initialize_orthogonal(shape.rows, shape.columns)
-                    };
-
-                    let weights = recorder.set_new_tensor_gradientable_full_shape(weights, gradient_shape);
-                    recorder.name_diff_tensor(weights, name);
-
-                    weights
-                };
-
-                Self{
-                    sizes,
-                    weights: vec![$( create_weights($this_size, $previous_size, stringify!($name)), )+]
-                }
-            }
-
-            fn get(&self, index: WeightIndex) -> $crate::neural_network::WeightInfoPtr
-            {
-                self.weights[index as usize]
-            }
+            RnnCell::Simple => self.record_feedforward_unit_simple(recorder, previous_state, input, dropout),
+            RnnCell::Gru => self.record_feedforward_unit_gru(recorder, previous_state, input, dropout),
+            RnnCell::Lstm => self.record_feedforward_unit_lstm(recorder, previous_state, input, dropout),
+            RnnCell::Star => self.record_feedforward_unit_star(recorder, previous_state, input, dropout)
         }
+    }
 
-        impl<T> $crate::neural_network::GenericUnit<T> for WeightsContainer<T>
-        {
-            type Unit<U> = WeightsContainer<U>;
+    fn record_feedforward_unit_nonlast(
+        &self,
+        recorder: &mut OperationsRecorder,
+        previous_state: &[DiffTensorPtr],
+        input: DiffInputType,
+        dropout: &mut DropoutInfo,
+        cell: RnnCell
+    ) -> NetworkOutput<Vec<DiffTensorPtr>, DiffTensorPtr>
+    {
+        // my backprop thingy struggles too much if i dont do a copy lol
+        self.record_feedforward_unit(recorder, previous_state, input, dropout, cell).map(|x| recorder.copy(x))
+    }
+}
 
-            fn sizes(&self) -> &$crate::neural_network::LayerSizes
-            {
-                &self.sizes
-            }
+impl<T> WeightsContainer<T>
+{
+    fn iter_with_info<'a>(&'a self) -> impl Iterator<Item=&'a WeightsFullInfo<T>>
+    where
+        T: 'a
+    {
+        self.weights.iter()
+    }
 
-            fn iter_with_info<'a>(&'a self) -> impl Iterator<Item=$crate::neural_network::network::WeightsFullInfo<&'a T>>
-            where
-                T: 'a
-            {
-                [
-                    $(
-                        $crate::neural_network::network::WeightsFullInfo{
-                            weights: &self.weights[WeightIndex::$name as usize],
-                            this_size: $this_size.into_number(self.sizes),
-                            previous_size: $previous_size.into_number(self.sizes),
-                            name: stringify!($name)
-                        },
-                    )+
-                ].into_iter()
-            }
-
-            fn map<U, F>(self, f: F) -> WeightsContainer<U>
-            where
-                F: FnMut(T) -> U
-            {
-                WeightsContainer{
-                    sizes: self.sizes,
-                    weights: self.weights.into_iter().map(f).collect()
-                }
-            }
-
-            fn map_ref<U, F>(&self, f: F) -> WeightsContainer<U>
-            where
-                F: FnMut(&T) -> U
-            {
-                WeightsContainer{
-                    sizes: self.sizes,
-                    weights: self.weights.iter().map(f).collect()
-                }
-            }
-
-            fn map_ref_with_info<U, F>(&self, f: F) -> WeightsContainer<U>
-            where
-                F: FnMut($crate::neural_network::network::WeightsFullInfo<&T>) -> U
-            {
-                WeightsContainer{
-                    sizes: self.sizes,
-                    weights: self.iter_with_info().map(f).collect()
-                }
-            }
+    fn map<U, F>(self, mut f: F) -> WeightsContainer<U>
+    where
+        F: FnMut(T) -> U
+    {
+        WeightsContainer{
+            sizes: self.sizes,
+            weights: self.weights.into_iter().map(move |x| x.map(|x| f(x))).collect()
         }
+    }
 
-        impl<T> IntoIterator for WeightsContainer<T>
-        {
-            type Item = T;
-            type IntoIter = std::vec::IntoIter<Self::Item>;
-
-            fn into_iter(self) -> Self::IntoIter
-            {
-                self.weights.into_iter()
-            }
+    fn map_ref<U, F>(&self, mut f: F) -> WeightsContainer<U>
+    where
+        F: FnMut(&T) -> U
+    {
+        WeightsContainer{
+            sizes: self.sizes,
+            weights: self.weights.iter().map(move |x| x.map_ref(|x| f(x))).collect()
         }
+    }
 
-        impl<'a, T> IntoIterator for &'a WeightsContainer<T>
-        {
-            type Item = &'a T;
-            type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> impl Iterator<Item=T>
+    {
+        self.weights.into_iter().map(|x| x.weights)
+    }
 
-            fn into_iter(self) -> Self::IntoIter
-            {
-                self.weights.iter()
-            }
-        }
+    fn iter(&self) -> impl Iterator<Item=&T>
+    {
+        self.weights.iter().map(|x| &x.weights)
+    }
 
-        impl<'a, T> IntoIterator for &'a mut WeightsContainer<T>
-        {
-            type Item = &'a mut T;
-            type IntoIter = std::slice::IterMut<'a, T>;
-
-            fn into_iter(self) -> Self::IntoIter
-            {
-                self.weights.iter_mut()
-            }
-        }
+    fn iter_mut(&mut self) -> impl Iterator<Item=&mut T>
+    {
+        self.weights.iter_mut().map(|x| &mut x.weights)
     }
 }
 
@@ -487,8 +497,8 @@ pub type UnitState<T> = Vec<T>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingsLayers<T>
 {
-    input: T,
-    output: T
+    input: WeightsFullInfo<T>,
+    output: WeightsFullInfo<T>
 }
 
 impl<T> EmbeddingsLayers<T>
@@ -496,107 +506,55 @@ impl<T> EmbeddingsLayers<T>
     pub fn map<F: FnMut(T) -> U, U>(self, mut f: F) -> EmbeddingsLayers<U>
     {
         EmbeddingsLayers{
-            input: f(self.input),
-            output: f(self.output)
+            input: self.input.map(&mut f),
+            output: self.output.map(&mut f)
         }
     }
 
     pub fn map_ref<F: FnMut(&T) -> U, U>(&self, mut f: F) -> EmbeddingsLayers<U>
     {
         EmbeddingsLayers{
-            input: f(&self.input),
-            output: f(&self.output)
+            input: self.input.map_ref(&mut f),
+            output: self.output.map_ref(&mut f)
         }
     }
 
     pub fn iter(&self) -> impl Iterator<Item=&T>
     {
-        iter::once(&self.input).chain(iter::once(&self.output))
+        iter::once(&self.input.weights).chain(iter::once(&self.output.weights))
     }
 
-    pub fn iter_with_info(&self, sizes: LayerSizes) -> impl Iterator<Item=WeightsFullInfo<&T>>
+    pub fn iter_with_info(&self) -> impl Iterator<Item=&WeightsFullInfo<T>>
     {
-        iter::once(WeightsFullInfo{
-            weights: &self.input,
-            this_size: sizes.input,
-            previous_size: sizes.initial_input,
-            name: "embeddings_input"
-        }).chain(iter::once(WeightsFullInfo{
-            weights: &self.output,
-            this_size: sizes.final_output,
-            previous_size: sizes.output,
-            name: "embeddings_output"
-        }))
+        iter::once(&self.input).chain(iter::once(&self.output))
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item=&mut T>
     {
-        iter::once(&mut self.input).chain(iter::once(&mut self.output))
+        iter::once(&mut self.input.weights).chain(iter::once(&mut self.output.weights))
     }
 
     pub fn into_iter(self) -> impl Iterator<Item=T>
     {
-        iter::once(self.input).chain(iter::once(self.output))
+        iter::once(self.input.weights).chain(iter::once(self.output.weights))
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(bound(serialize = "T: Serialize, N::Unit<T>: Serialize", deserialize = "T: Deserialize<'de>, N::Unit<T>: Deserialize<'de>"))]
-pub struct WeightsFullContainer<N: UnitFactory, T>
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeightsFullContainer<T>
 {
-    layers: Vec<N::Unit<T>>,
+    layers: Vec<WeightsContainer<T>>,
     embeddings: Option<EmbeddingsLayers<T>>,
-    output: T
+    output: WeightsFullInfo<T>
 }
 
-impl<N: UnitFactory, T> PartialEq for WeightsFullContainer<N, T>
-where
-    T: PartialEq,
-    N::Unit<T>: PartialEq
-{
-    fn eq(&self, other: &Self) -> bool
-    {
-        self.layers == other.layers && self.embeddings == other.embeddings && self.output == other.output
-    }
-}
-
-impl<N: UnitFactory, T> Clone for WeightsFullContainer<N, T>
-where
-    T: Clone,
-    N::Unit<T>: Clone
-{
-    fn clone(&self) -> Self
-    {
-        Self{
-            layers: self.layers.clone(),
-            embeddings: self.embeddings.clone(),
-            output: self.output.clone()
-        }
-    }
-}
-
-impl<N: UnitFactory, T> Debug for WeightsFullContainer<N, T>
-where
-    T: Debug,
-    N::Unit<T>: Debug
-{
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result
-    {
-        f.debug_struct("WeightsFullContainer")
-            .field("layers", &self.layers)
-            .field("embeddings", &self.embeddings)
-            .field("output", &self.output)
-            .finish()
-    }
-}
-
-impl<N: UnitFactory, T> WeightsFullContainer<N, T>
+impl<T> WeightsFullContainer<T>
 {
     pub fn new(
         sizes: LayerSizes,
-        unit_f: impl FnMut(LayerSizes) -> N::Unit<T>,
+        unit_f: impl FnMut(LayerSizes) -> WeightsContainer<T>,
         embeddings: Option<EmbeddingsLayers<T>>,
-        output: T
+        output: WeightsFullInfo<T>
     ) -> Self
     {
         Self{
@@ -618,65 +576,54 @@ impl<N: UnitFactory, T> WeightsFullContainer<N, T>
         }
     }
 
-    pub fn map<F, U>(self, mut f: F) -> WeightsFullContainer<N, U>
+    pub fn map<F, U>(self, mut f: F) -> WeightsFullContainer<U>
     where
-        N::Unit<T>: GenericUnit<T, Unit<U>=N::Unit<U>>,
         F: FnMut(T) -> U
     {
         WeightsFullContainer{
-            output: f(self.output),
+            output: self.output.map(&mut f),
             embeddings: self.embeddings.map(|x| x.map(&mut f)),
             layers: self.layers.into_iter().map(|layer| layer.map(&mut f)).collect()
         }
     }
 
-    pub fn map_ref<F, U>(&self, mut f: F) -> WeightsFullContainer<N, U>
+    pub fn map_ref<F, U>(&self, mut f: F) -> WeightsFullContainer<U>
     where
-        N::Unit<T>: GenericUnit<T, Unit<U>=N::Unit<U>>,
         F: FnMut(&T) -> U
     {
         WeightsFullContainer{
-            output: f(&self.output),
+            output: self.output.map_ref(&mut f),
             embeddings: self.embeddings.as_ref().map(|x| x.map_ref(&mut f)),
             layers: self.layers.iter().map(|layer| layer.map_ref(&mut f)).collect()
         }
     }
 
     pub fn iter(&self) -> impl Iterator<Item=&T>
-    where
-        for<'a> &'a N::Unit<T>: IntoIterator<Item=&'a T>
     {
-        self.layers.iter().flatten().chain(self.embeddings.iter().map(|x| x.iter()).flatten()).chain(iter::once(&self.output))
+        self.layers.iter().map(|x| x.iter()).flatten()
+            .chain(self.embeddings.iter().map(|x| x.iter()).flatten())
+            .chain(iter::once(&self.output.weights))
     }
 
-    pub fn iter_with_info(&self) -> impl Iterator<Item=WeightsFullInfo<&T>>
-    where
-        N::Unit<T>: GenericUnit<T>
+    pub fn iter_with_info(&self) -> impl Iterator<Item=&WeightsFullInfo<T>>
     {
-        let sizes = self.layers[0].sizes();
-
         self.layers.iter().flat_map(|x| x.iter_with_info())
-            .chain(self.embeddings.iter().map(|x| x.iter_with_info(sizes.clone())).flatten())
-            .chain(iter::once(WeightsFullInfo{
-                weights: &self.output,
-                this_size: sizes.output,
-                previous_size: sizes.hidden,
-                name: "output"
-            }))
+            .chain(self.embeddings.iter().map(|x| x.iter_with_info()).flatten())
+            .chain(iter::once(&self.output))
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item=&mut T>
-    where
-        for<'a> &'a mut N::Unit<T>: IntoIterator<Item=&'a mut T>
     {
-        self.layers.iter_mut().flatten().chain(self.embeddings.iter_mut().map(|x| x.iter_mut()).flatten()).chain(iter::once(&mut self.output))
+        self.layers.iter_mut().map(|x| x.iter_mut()).flatten()
+            .chain(self.embeddings.iter_mut().map(|x| x.iter_mut()).flatten())
+            .chain(iter::once(&mut self.output.weights))
     }
 
     pub fn into_iter(self) -> impl Iterator<Item=T>
-    where
-        N::Unit<T>: IntoIterator<Item=T>
     {
-        self.layers.into_iter().flatten().chain(self.embeddings.into_iter().map(|x| x.into_iter()).flatten()).chain(iter::once(self.output))
+        self.layers.into_iter().map(|x| x.into_iter()).flatten()
+            .chain(self.embeddings.into_iter().map(|x| x.into_iter()).flatten())
+            .chain(iter::once(self.output.weights))
     }
 }
 
@@ -699,43 +646,21 @@ pub struct WeightInfo
 
 pub type SaveWeightType = LayerType;
 
-#[derive(Serialize, Deserialize)]
-#[serde(bound(serialize = "O: Serialize, N::Unit<SaveWeightType>: Serialize", deserialize = "O: Deserialize<'de>, N::Unit<SaveWeightType>: Deserialize<'de>"))]
-pub struct SaveNetwork<N: UnitFactory, O>
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SaveNetwork<O>
 {
     sizes: LayerSizes,
     input_dropout_probability: f32,
     dropout_probability: f32,
     activation_function: ActivationFunction,
+    cell: RnnCell,
     optimizer_info: Option<Vec<O>>,
-    weights: WeightsFullContainer<N, SaveWeightType>
+    weights: WeightsFullContainer<SaveWeightType>
 }
 
-impl<N: UnitFactory, O> Clone for SaveNetwork<N, O>
-where
-    O: Clone,
-    N::Unit<SaveWeightType>: Clone
+impl<SaveO> SaveNetwork<SaveO>
 {
-    fn clone(&self) -> Self
-    {
-        Self{
-            sizes: self.sizes.clone(),
-            input_dropout_probability: self.input_dropout_probability,
-            dropout_probability: self.dropout_probability,
-            activation_function: self.activation_function,
-            optimizer_info: self.optimizer_info.clone(),
-            weights: self.weights.clone()
-        }
-    }
-}
-
-impl<N: UnitFactory, SaveO> SaveNetwork<N, SaveO>
-where
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>,
-    N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<SaveWeightType>=N::Unit<SaveWeightType>>,
-    N::Unit<WeightInfo>: GenericUnit<WeightInfo, Unit<SaveWeightType>=N::Unit<SaveWeightType>>
-{
-    pub fn from_network<O, StoreO>(x: &Network<N, StoreO>) -> Self
+    pub fn from_network<O, StoreO>(x: &Network<StoreO>) -> Self
     where
         O: Optimizer<WeightParam<LayerType>=SaveO> + Optimizer<WeightParam<OptimizerInfoPtr>=StoreO>
     {
@@ -778,13 +703,14 @@ where
             input_dropout_probability: x.dropouts.input_dropout_probability,
             dropout_probability: x.dropouts.dropout_probability,
             activation_function: x.activation_function,
+            cell: x.cell,
             optimizer_info,
             weights
         }
     }
 }
 
-impl<N: UnitFactory, O> SaveNetwork<N, O>
+impl<O> SaveNetwork<O>
 {
     pub fn sizes(&self) -> &LayerSizes
     {
@@ -877,12 +803,11 @@ pub struct NetworkArchitecture
     pub input_dropout_probability: f32,
     pub dropout_probability: f32,
     pub gradient_clip: Option<f32>,
-    pub activation_function: ActivationFunction
+    pub activation_function: ActivationFunction,
+    pub cell: RnnCell
 }
 
-pub struct Network<N: UnitFactory, O>
-where
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>,
+pub struct Network<O>
 {
     recorder: OperationsRecorder,
     network_mode: Option<NetworkMode>,
@@ -892,18 +817,16 @@ where
     inputs: NetworkInputsData,
     outputs: NetworkOutputsData,
     activation_function: ActivationFunction,
+    cell: RnnCell,
     optimizer_info: Option<Vec<O>>,
-    weights_ptr: Option<WeightsFullContainer<N, WeightInfoPtr>>,
-    weights: Option<WeightsFullContainer<N, WeightInfo>>
+    weights_ptr: Option<WeightsFullContainer<WeightInfoPtr>>,
+    weights: Option<WeightsFullContainer<WeightInfo>>
 }
 
-impl<N: UnitFactory, StoreO> Network<N, StoreO>
-where
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>,
-    N::Unit<SaveWeightType>: GenericUnit<SaveWeightType, Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>
+impl<StoreO> Network<StoreO>
 {
     pub fn load<O, SaveO>(
-        mut x: SaveNetwork<N, SaveO>,
+        mut x: SaveNetwork<SaveO>,
         config: NetworkConfigInfo,
         batch_size: usize
     ) -> Self
@@ -937,12 +860,12 @@ where
         };
 
         let weights_ptr = WeightsFullContainer{
-            output: weight_info_from(&mut recorder, x.weights.output),
+            output: x.weights.output.map(|x| weight_info_from(&mut recorder, x)),
             embeddings: x.weights.embeddings.map(|embeddings|
             {
                 EmbeddingsLayers{
-                    input: weight_info_from(&mut recorder, embeddings.input),
-                    output: weight_info_from(&mut recorder, embeddings.output)
+                    input: embeddings.input.map(|x| weight_info_from(&mut recorder, x)),
+                    output: embeddings.output.map(|x| weight_info_from(&mut recorder, x))
                 }
             }),
             layers: x.weights.layers.into_iter().map(|x| x.map(|value|
@@ -970,6 +893,7 @@ where
             inputs: NetworkInputsData::default(),
             outputs: NetworkOutputsData::default(),
             activation_function: x.activation_function,
+            cell: x.cell,
             recorder
         };
 
@@ -984,9 +908,7 @@ where
     }
 }
 
-impl<N: UnitFactory, O> Network<N, O>
-where
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>
+impl<O> Network<O>
 {
     fn initialize_no_gradient(&mut self)
     {
@@ -1035,6 +957,7 @@ where
             inputs: NetworkInputsData::default(),
             outputs: NetworkOutputsData::default(),
             activation_function: architecture.activation_function,
+            cell: architecture.cell,
             optimizer_info: None,
             weights_ptr: None,
             weights: None,
@@ -1095,13 +1018,11 @@ where
         let weights = self.weights_ptr.as_ref().unwrap();
 
         weights.iter_with_info()
-            .map(|x| x.map(|x| self.recorder.get_tensor_memory_value(x.as_value()).clone_owned()))
+            .map(|x| x.map_ref(|x| self.recorder.get_tensor_memory_value(x.as_value()).clone_owned()))
             .collect::<Vec<_>>()
     }
 
     pub fn parameters_amount(&self) -> u128
-    where
-        for<'b> &'b N::Unit<WeightInfo>: IntoIterator<Item=&'b WeightInfo>
     {
         self.weights.as_ref().unwrap().iter().map(|weight_info|
         {
@@ -1121,20 +1042,13 @@ where
             (0..self.sizes.initial_input).filter(|_| rng.roll() < input_dropout_probability).collect::<Vec<usize>>()
         }).collect();
     }
-}
 
-impl<N: UnitFactory, O> Network<N, O>
-where
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>>
-{
     #[cfg(test)]
     pub fn gradients<R: DropoutRoll>(
         &mut self,
         mut rng: R,
         input: impl ExactSizeIterator<Item=(OwnedInputType, OneHotLayer)>
-    ) -> (f32, WeightsFullContainer<N, LayerType>)
-    where
-        N::Unit<WeightInfo>: GenericUnit<WeightInfo, Unit<LayerType>=N::Unit<LayerType>>
+    ) -> (f32, WeightsFullContainer<LayerType>)
     {
         #[cfg(feature = "renderdocapi")]
         crate::RENDERDOC_API.begin_capture();
@@ -1234,14 +1148,7 @@ where
 
         calculate_function(&mut self.recorder);
     }
-}
 
-impl<N: UnitFactory, O> Network<N, O>
-where
-    N::Unit<WeightInfoPtr>: NetworkUnit<Unit<WeightInfoPtr>=N::Unit<WeightInfoPtr>> + NetworkUnitNewable,
-    N::Unit<WeightInfoPtr>: GenericUnit<WeightInfoPtr, Unit<WeightInfo>=N::Unit<WeightInfo>>,
-    for<'b> &'b N::Unit<WeightInfoPtr>: IntoIterator<Item=&'b WeightInfoPtr>
-{
     pub fn new(
         sizes: LayerSizes,
         architecture: NetworkArchitecture,
@@ -1261,13 +1168,13 @@ where
     where
         O: NewableLayer
     {
-        let mut create_weights = |name: &'static str, previous: usize, current: usize| -> WeightInfoPtr
+        let mut create_weights = |name: &'static str, previous: usize, current: usize| -> WeightsFullInfo<WeightInfoPtr>
         {
             let gradient_shape = TensorShape{rows: current, columns: previous, batch_size: sizes.batch_size};
             let weights = self.recorder.set_new_tensor_gradientable_full_shape(initialize_orthogonal(current, previous), gradient_shape);
             self.recorder.name_diff_tensor(weights, name);
 
-            weights
+            WeightsFullInfo{weights, previous_size: previous, this_size: current, name: name.to_owned()}
         };
 
         let output_weights_ptr = create_weights("output_weights", sizes.hidden, sizes.output);
@@ -1281,7 +1188,7 @@ where
 
         let weights_ptr = WeightsFullContainer::new(sizes, |size|
         {
-            N::Unit::new(&mut self.recorder, size)
+            WeightsContainer::new(&mut self.recorder, size, self.cell)
         }, embeddings_weights_ptr, output_weights_ptr);
 
         self.optimizer_info = Some(weights_ptr.iter().map(|x|
@@ -1389,7 +1296,7 @@ where
                 self.recorder.store_tensor_until_end(weight.as_value());
             };
 
-            store_tensor(&weights_ptr.output);
+            store_tensor(&weights_ptr.output.weights);
             weights_ptr.embeddings.as_ref().map(|embeddings| embeddings.map_ref(|x| store_tensor(x)));
         }
 
@@ -1496,7 +1403,7 @@ where
         let state_shape = TensorShape{rows: self.sizes.hidden, columns: 1, batch_size};
         let starting_states: Vec<_> = (0..self.sizes.layers).map(|_|
         {
-            (0..N::Unit::hidden_states()).map(|_|
+            (0..self.cell.hidden_states()).map(|_|
             {
                 let starting_state = self.recorder.new_tensor_full_shape(state_shape, state_shape);
                 self.recorder.store_tensor_until_end(starting_state.as_value());
@@ -1629,7 +1536,7 @@ where
             {
                 if let Some(embeddings) = weights_ptr.embeddings.as_ref()
                 {
-                    return DiffInputType::Normal(self.recorder.matmul_onehotv(embeddings.input, input.into_one_hot()));
+                    return DiffInputType::Normal(self.recorder.matmul_onehotv(embeddings.input.weights, input.into_one_hot()));
                 }
 
                 match input
@@ -1664,7 +1571,8 @@ where
                     &mut self.recorder,
                     previous_state,
                     input,
-                    &mut dropout_info
+                    &mut dropout_info,
+                    self.cell
                 );
 
                 last_output = Some(DiffInputType::Normal(this_output));
@@ -1690,11 +1598,11 @@ where
         let weights = self.weights_ptr.as_ref().unwrap();
 
         weights.layers[layer_index]
-            .record_feedforward_unit(&mut self.recorder, previous_state, input, dropout_info)
+            .record_feedforward_unit(&mut self.recorder, previous_state, input, dropout_info, self.cell)
             .map(|output|
             {
                 let output_dropped = self.recorder.dropout(output, self.dropouts.dropout_probability);
-                let output = self.recorder.matmulv(weights.output, output_dropped);
+                let output = self.recorder.matmulv(weights.output.weights, output_dropped);
 
                 let output_activated = match self.activation_function
                 {
@@ -1706,7 +1614,7 @@ where
                 {
                     let output_activated_dropped = self.recorder.dropout(output_activated, self.dropouts.input_dropout_probability);
 
-                    self.recorder.matmulv(embeddings.output, output_activated_dropped)
+                    self.recorder.matmulv(embeddings.output.weights, output_activated_dropped)
                 }).unwrap_or(output_activated)
             })
     }
@@ -1960,11 +1868,9 @@ where
     }
 }
 
-impl<StoreO> Network<EmbeddingsUnitFactory, StoreO>
-where
-    EmbeddingsUnitFactory: UnitFactory
+impl<StoreO> Network<StoreO>
 {
-    pub fn without_optimizer<O: Optimizer>(&self) -> SaveNetwork<EmbeddingsUnitFactory, ()>
+    pub fn without_optimizer<O: Optimizer>(&self) -> SaveNetwork<()>
     where
         O: Optimizer<WeightParam<OptimizerInfoPtr>=StoreO>
     {
@@ -1974,6 +1880,7 @@ where
             dropout_probability: save_network.dropout_probability,
             input_dropout_probability: save_network.input_dropout_probability,
             activation_function: save_network.activation_function,
+            cell: save_network.cell,
             sizes: save_network.sizes,
             weights: save_network.weights,
             optimizer_info: None
@@ -1981,7 +1888,7 @@ where
     }
 }
 
-impl SaveNetwork<EmbeddingsUnitFactory, ()>
+impl SaveNetwork<()>
 {
     pub fn embeddings(&self, input: &OneHotLayer) -> LayerType
     {
@@ -1999,9 +1906,6 @@ mod tests
 
     use super::*;
 
-    #[allow(unused_imports)]
-    use crate::neural_network::{EmbeddingUnit, Lstm, Gru, Star};
-
 
     const SEED: u64 = 123;
 
@@ -2013,6 +1917,8 @@ mod tests
 
     const IS_INPUT_ONE_HOT: bool = true;
 
+    const CELL: RnnCell = RnnCell::Star;
+
     const SIZES: LayerSizes = LayerSizes{
         hidden: 10,
         initial_input: 3,
@@ -2023,45 +1929,7 @@ mod tests
         batch_size: 1
     };
 
-    #[allow(dead_code)]
-    #[derive(Debug)]
-    struct LstmUnitFactory;
-
-    impl UnitFactory for LstmUnitFactory
-    {
-        type Unit<T> = Lstm<T>;
-    }
-
-    #[allow(dead_code)]
-    #[derive(Debug)]
-    struct GruUnitFactory;
-
-    impl UnitFactory for GruUnitFactory
-    {
-        type Unit<T> = Gru<T>;
-    }
-
-    #[allow(dead_code)]
-    #[derive(Debug)]
-    struct StarUnitFactory;
-
-    impl UnitFactory for StarUnitFactory
-    {
-        type Unit<T> = Star<T>;
-    }
-
-    #[allow(dead_code)]
-    #[derive(Debug)]
-    struct EmbeddingUnitFactory;
-
-    impl UnitFactory for EmbeddingUnitFactory
-    {
-        type Unit<T> = EmbeddingUnit<T>;
-    }
-
-    type ThisFactory = StarUnitFactory;
-
-    type NetworkType = Network<ThisFactory, ()>;
+    type NetworkType = Network<()>;
 
     fn inputs_outputs() -> (Vec<OwnedInputType>, Vec<OneHotLayer>)
     {
@@ -2089,7 +1957,7 @@ mod tests
         (inputs, outputs)
     }
 
-    fn run_unrolled() -> (NetworkType, (f32, WeightsFullContainer<ThisFactory, LayerType>))
+    fn run_unrolled() -> (NetworkType, (f32, WeightsFullContainer<LayerType>))
     {
         fastrand::seed(SEED);
 
@@ -2109,7 +1977,8 @@ mod tests
                 input_dropout_probability: INPUT_DROPOUT_PROBABILITY,
                 dropout_probability: DROPOUT_PROBABILITY,
                 gradient_clip: None,
-                activation_function: ActivationFunction::LeakyRelu
+                activation_function: ActivationFunction::LeakyRelu,
+                cell: CELL
             },
             network_config
         );
@@ -2127,7 +1996,7 @@ mod tests
         {
             let state_shape = TensorShape{rows: SIZES.hidden, columns: 1, batch_size: SIZES.batch_size};
 
-            (0..<ThisFactory as UnitFactory>::Unit::hidden_states()).map(|_|
+            (0..CELL.hidden_states()).map(|_|
             {
                 at_once.recorder.always_zero_tensor(state_shape)
             }).collect::<Vec<_>>()
@@ -2217,15 +2086,15 @@ mod tests
                 }
             };
 
-            let g = |x: WeightsFullInfo<&_>|
+            let g = |x|
             {
-                f(*x.weights).unwrap_or_else(|| LayerType::new(x.this_size, x.previous_size))
+                f(x).unwrap()
             };
 
             WeightsFullContainer{
-                output: f(weights.output).unwrap(),
+                output: weights.output.map(|x| f(x).unwrap()),
                 embeddings: weights.embeddings.map(|embeddings| embeddings.map(|x| f(x).unwrap())),
-                layers: weights.layers.into_iter().map(|x| x.map_ref_with_info(g)).collect()
+                layers: weights.layers.into_iter().map(|x| x.map(g)).collect()
             }
         };
 
@@ -2263,7 +2132,8 @@ mod tests
                 input_dropout_probability: INPUT_DROPOUT_PROBABILITY,
                 dropout_probability: DROPOUT_PROBABILITY,
                 gradient_clip: None,
-                activation_function: ActivationFunction::LeakyRelu
+                activation_function: ActivationFunction::LeakyRelu,
+                cell: CELL
             },
             network_config
         );
@@ -2343,7 +2213,7 @@ mod tests
         let dropout_probability = 0.0;
 
         type OptimizerType = ();
-        type NetworkType<OptimizerType> = Network<ThisFactory, <OptimizerType as Optimizer>::WeightParam<OptimizerInfoPtr>>;
+        type NetworkType<OptimizerType> = Network<<OptimizerType as Optimizer>::WeightParam<OptimizerInfoPtr>>;
 
         let network_config = NetworkConfigInfo{
             is_input_one_hot,
@@ -2357,7 +2227,8 @@ mod tests
                 input_dropout_probability,
                 dropout_probability,
                 gradient_clip: None,
-                activation_function: ActivationFunction::LeakyRelu
+                activation_function: ActivationFunction::LeakyRelu,
+                cell: RnnCell::Star
             },
             network_config.clone()
         );
@@ -2394,8 +2265,8 @@ mod tests
             let mut check_network = sample_network.clone();
             let mut momentum = 0.1;
 
-            let name: &'static str = gradients.iter_with_info()
-                .flat_map(|x| x.weights.into_iter().zip(iter::repeat(x.name)))
+            let name = gradients.iter_with_info()
+                .flat_map(|x| x.weights.clone().into_iter().zip(iter::repeat(x.name.clone())))
                 .nth(gradient_index)
                 .unwrap()
                 .1;
@@ -2462,11 +2333,11 @@ mod tests
 
             if loss_change == 0.0 || loss_change == -0.0
             {
-                zeros.push((name, this_gradient));
+                zeros.push((name.clone(), this_gradient));
             }
 
             assert!(
-                loss_change < 0.00001,
+                loss_change < 0.000001,
                 "failed at {gradient_index}, new loss: {new_loss} must be smaller than starting loss: {starting_loss}, name: {name}"
             );
         }

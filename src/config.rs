@@ -496,6 +496,24 @@ impl Default for ActivationFunction
     }
 }
 
+iterable_enum!
+{
+    enum Cell
+    {
+        Gru,
+        Lstm,
+        Star
+    }
+}
+
+impl Default for Cell
+{
+    fn default() -> Self
+    {
+        Self::Star
+    }
+}
+
 impl<T: ParsableEnum> ParsableInner for T
 {
     fn parse_inner(value: &str) -> Result<Self, ArgError>
@@ -621,6 +639,7 @@ pub struct Config
     pub top_guesses: bool,
     pub infinite_loop: bool,
     pub activation_function: ActivationFunction,
+    pub cell: Cell,
     pub mode: ProgramMode,
     pub dictionary_path: PathBuf
 }
@@ -666,6 +685,7 @@ impl Config
         let mut top_guesses = false;
         let mut infinite_loop = false;
         let mut activation_function = ActivationFunction::default();
+        let mut cell = Cell::default();
         let mut mode = None;
 
         let mut parser = ArgParser::new();
@@ -706,6 +726,7 @@ impl Config
         parser.push_flag(&mut top_guesses, None, "top-guesses", "show guess place from the top instead of certainty in accuracy_data mode", true);
         parser.push_flag(&mut infinite_loop, None, "loop", "training never stops, instead saves the network every -I iterations", true);
         parser.push(&mut activation_function, None, "activation-function", "activation function for the output layer");
+        parser.push(&mut cell, 'c', "cell", "recurrent cell of the network");
         parser.push(&mut mode, 'm', "mode", "program mode");
         parser.push(&mut dictionary_path, 'd', "dictionary", "path to the dictionary");
 
@@ -765,6 +786,7 @@ impl Config
             top_guesses,
             infinite_loop,
             activation_function,
+            cell,
             mode
         }
     }

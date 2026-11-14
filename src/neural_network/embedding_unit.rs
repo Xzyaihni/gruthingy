@@ -1,58 +1,44 @@
-use serde::{Serialize, Deserialize};
-
 use crate::{
     create_weights_container,
     neural_network::{
         OperationsRecorder,
         DiffTensorPtr,
-        OneHotIndex,
         OneHotLayer,
         LayerType,
         LayerSizes,
         DiffInputType,
         WeightInfoPtr,
-        NetworkUnitNewable,
-        network::{NetworkOutput, LayerSize},
-        network_unit::{DropoutInfo, NetworkUnit, Embeddingsable, EmbeddingsableOwned}
+        network::{WeightsContainer, NetworkOutput, LayerSize},
+        network_unit::DropoutInfo
     }
 };
 
-
-pub type EmbeddingUnit<T> = WeightsContainer<T>;
 
 create_weights_container!{
     (Weights, LayerSize::Input, LayerSize::Hidden),
     (Bias, LayerSize::One, LayerSize::Hidden)
 }
 
-impl Embeddingsable for EmbeddingUnit<WeightInfoPtr>
+impl WeightsContainer<LayerType>
 {
-    fn embeddings(&self, recorder: &mut OperationsRecorder, input: OneHotIndex) -> DiffTensorPtr
+    pub fn embeddings_calculate(&self, input: &OneHotLayer) -> LayerType
     {
-        recorder.matmul_onehotv_add(self.get(WeightIndex::Weights), input, self.get(WeightIndex::Bias))
+        self.weights[WeightIndex::Weights as usize].weights.as_ref()
+            .matmul_onehotv_add(input, self.weights[WeightIndex::Bias as usize].weights.as_ref().as_vector_ref())
     }
 }
 
-impl EmbeddingsableOwned for EmbeddingUnit<LayerType>
+impl WeightsContainer<WeightInfoPtr>
 {
-    fn embeddings_calculate(&self, input: &OneHotLayer) -> LayerType
+    pub fn new_simple(recorder: &mut OperationsRecorder, sizes: LayerSizes) -> Self
     {
-        self.weights[WeightIndex::Weights as usize].as_ref()
-            .matmul_onehotv_add(input, self.weights[WeightIndex::Bias as usize].as_ref().as_vector_ref())
+        WeightsContainer{
+            sizes,
+            weights: create_weights(recorder, sizes)
+        }
     }
-}
 
-impl NetworkUnitNewable for EmbeddingUnit<WeightInfoPtr>
-{
-    fn new(recorder: &mut OperationsRecorder, sizes: LayerSizes) -> Self
-    {
-        WeightsContainer::new_randomized(recorder, sizes)
-    }
-}
-
-impl NetworkUnit for EmbeddingUnit<WeightInfoPtr>
-{
-    fn record_feedforward_unit(
+    pub fn record_feedforward_unit_simple(
         &self,
         recorder: &mut OperationsRecorder,
         _previous_state: &[DiffTensorPtr],
@@ -60,13 +46,11 @@ impl NetworkUnit for EmbeddingUnit<WeightInfoPtr>
         _dropout: &mut DropoutInfo
     ) -> NetworkOutput<Vec<DiffTensorPtr>, DiffTensorPtr>
     {
-        let hidden = self.embeddings(recorder, input.into_one_hot());
+        let hidden = recorder.matmul_onehotv_add(self.get(WeightIndex::Weights as usize), input.into_one_hot(), self.get(WeightIndex::Bias as usize));
 
         NetworkOutput{
             state: Vec::new(),
             output: hidden
         }
     }
-
-    fn hidden_states() -> usize { 0 }
 }
