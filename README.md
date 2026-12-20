@@ -11,7 +11,9 @@ biases 0 initialized, weights with orthogonal initialization
 
 loops are not unrolled so the ir supports variable sized inputs, idk if other compiled thingies do that (it took me SO long to figure out how to differentiate a loop though)
 
-has A LOT of options that you can access with **--help**, by default its a medium sized stacked star rnn with dropout regularization and scaffolded dropout bpe as the tokenizer, also has a small-ish embeddings layer and uses adamx as the optimizer
+has A LOT of options that you can access with **--help**, by default its a medium sized stacked star rnn with no regularization and scaffolded dropout bpe as the tokenizer, also has a small-ish embeddings layer and uses adamx as the optimizer
+
+lots of different regularization options in the config
 
 batches are just randomly picked sequences from the input file cuz i didnt wanna assume any kind of input structure, so no sentence end tokens or anything like that
 

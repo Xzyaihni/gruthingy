@@ -24,6 +24,7 @@ use serde::{Serialize, Deserialize, de::DeserializeOwned};
 
 #[allow(unused_imports)]
 use neural_network::{
+    open_or_create_file,
     USE_EMBEDDING_LAYER,
     NetworkArchitecture,
     NetworkConfigInfo,
@@ -323,17 +324,12 @@ fn train_until_best(config: Config)
                     test_config.calculate_perplexity
                 );
 
-                let file = match File::create_new(&losses_path)
-                {
-                    Err(err) if err.kind() == ErrorKind::AlreadyExists => File::options().read(true).append(true).open(&losses_path),
-                    Ok(x) =>
-                    {
-                        eprintln!("creating losses file at: {}", losses_path.display());
+                let (file, is_new) = open_or_create_file(&losses_path);
 
-                        Ok(x)
-                    },
-                    x => x
-                };
+                if is_new
+                {
+                    eprintln!("creating losses file at: {}", losses_path.display());
+                }
 
                 fn err_mapper<T, E: Error + Send + 'static>(
                     err: Result<T, E>,

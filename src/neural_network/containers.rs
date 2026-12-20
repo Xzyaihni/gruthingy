@@ -1944,6 +1944,8 @@ impl WgpuInitInfo
                 OpKernel::TanhDiff => ("kernels/tanh_diff.wgsl", &kernel_layouts.r2_w1),
                 OpKernel::Sigmoid => ("kernels/sigmoid.wgsl", &kernel_layouts.r1_w1),
                 OpKernel::SigmoidDiff => ("kernels/sigmoid_diff.wgsl", &kernel_layouts.r2_w1),
+                OpKernel::Relu => ("kernels/relu.wgsl", &kernel_layouts.r1_w1),
+                OpKernel::ReluDiff => ("kernels/relu_diff.wgsl", &kernel_layouts.r2_w1),
                 OpKernel::LeakyRelu => ("kernels/leaky_relu.wgsl", &kernel_layouts.r1_w1),
                 OpKernel::LeakyReluDiff => ("kernels/leaky_relu_diff.wgsl", &kernel_layouts.r2_w1),
                 OpKernel::GaussianRelu => ("kernels/gaussian_relu.wgsl", &kernel_layouts.r1_w1),
@@ -3164,6 +3166,11 @@ impl OperationsRecorder
     pub fn tanh(&mut self, a: DiffTensorPtr) -> DiffTensorPtr
     {
         impl_map_tensor_op!(self, a, Tanh)
+    }
+
+    pub fn relu(&mut self, a: DiffTensorPtr) -> DiffTensorPtr
+    {
+        impl_map_tensor_op!(self, a, Relu)
     }
 
     pub fn leaky_relu(&mut self, a: DiffTensorPtr) -> DiffTensorPtr
@@ -4920,6 +4927,7 @@ impl OperationsRecorder
                 },
                 this_op@GradientOp::Tanh{value, output}
                 | this_op@GradientOp::Sigmoid{value, output}
+                | this_op@GradientOp::Relu{value, output}
                 | this_op@GradientOp::LeakyRelu{value, output}
                 | this_op@GradientOp::GaussianRelu{value, output} =>
                 {
@@ -4936,6 +4944,7 @@ impl OperationsRecorder
                     {
                         GradientOp::Tanh{..} => do_kernel_operation!(Tanh, i, 0),
                         GradientOp::Sigmoid{..} => do_kernel_operation!(Sigmoid, i, 0),
+                        GradientOp::Relu{..} => do_kernel_operation!(Relu, i, 0),
                         GradientOp::LeakyRelu{..} => do_kernel_operation!(LeakyRelu, i, 0),
                         GradientOp::GaussianRelu{..} => do_kernel_operation!(GaussianRelu, i, 0),
                         _ => unreachable!()
@@ -4947,6 +4956,7 @@ impl OperationsRecorder
                 },
                 this_op@GradientOp::TanhDiff{value, gradient, output}
                 | this_op@GradientOp::SigmoidDiff{value, gradient, output}
+                | this_op@GradientOp::ReluDiff{value, gradient, output}
                 | this_op@GradientOp::LeakyReluDiff{value, gradient, output}
                 | this_op@GradientOp::GaussianReluDiff{value, gradient, output} =>
                 {
@@ -4965,6 +4975,7 @@ impl OperationsRecorder
                     {
                         GradientOp::TanhDiff{..} => do_kernel_operation!(TanhDiff, i, 0),
                         GradientOp::SigmoidDiff{..} => do_kernel_operation!(SigmoidDiff, i, 0),
+                        GradientOp::ReluDiff{..} => do_kernel_operation!(ReluDiff, i, 0),
                         GradientOp::LeakyReluDiff{..} => do_kernel_operation!(LeakyReluDiff, i, 0),
                         GradientOp::GaussianReluDiff{..} => do_kernel_operation!(GaussianReluDiff, i, 0),
                         _ => unreachable!()
@@ -5953,6 +5964,10 @@ impl OperationsRecorder
                 Op::Tanh{value, output} =>
                 {
                     GradientOp::Tanh{value: value.as_value(), output: output.as_value()}
+                },
+                Op::Relu{value, output} =>
+                {
+                    GradientOp::Relu{value: value.as_value(), output: output.as_value()}
                 },
                 Op::LeakyRelu{value, output} =>
                 {
@@ -7095,6 +7110,8 @@ impl OperationsRecorder
                 GradientOp::BatchReplicate{value, output} => t_storage!(value, output),
                 GradientOp::Dropout{value, probability: _, seed_index: _, output} => t_storage!(value, output),
                 GradientOp::Pow{lhs, power: _, output} => t_storage!(lhs, output),
+                GradientOp::Relu{value, output} => t_storage!(value, output),
+                GradientOp::ReluDiff{value, gradient, output} => t_storage!(value, gradient, output),
                 GradientOp::LeakyRelu{value, output} => t_storage!(value, output),
                 GradientOp::LeakyReluDiff{value, gradient, output} => t_storage!(value, gradient, output),
                 GradientOp::GaussianRelu{value, output} => t_storage!(value, output),
@@ -9261,6 +9278,15 @@ impl OperationsRecorder
                     add_gradient_operation(self, selectors, GradientOp::TanhDiff{value: output.as_value(), gradient, output: value_gradient});
                 }
             },
+            Op::Relu{value, output} =>
+            {
+                let gradient = gradient_or_return!(output);
+
+                if let Some(value_gradient) = value.as_gradient()
+                {
+                    add_gradient_operation(self, selectors, GradientOp::ReluDiff{value: value.as_value(), gradient, output: value_gradient});
+                }
+            },
             Op::LeakyRelu{value, output} =>
             {
                 let gradient = gradient_or_return!(output);
@@ -10100,6 +10126,8 @@ pub enum GradientOp<T, V, J, O, S>
     OptimizerAdam{gradient: T, m: T, v: T, output: T},
     OptimizerAdamW{gradient: T, m: T, v: T, output: T},
     Pow{lhs: T, power: u32, output: T},
+    Relu{value: T, output: T},
+    ReluDiff{value: T, gradient: T, output: T},
     LeakyRelu{value: T, output: T},
     LeakyReluDiff{value: T, gradient: T, output: T},
     GaussianRelu{value: T, output: T},
@@ -10204,6 +10232,8 @@ impl<T, V, J, O, S> GradientOp<T, V, J, O, S>
             OptimizerAdam,
             OptimizerAdamW,
             Pow,
+            Relu,
+            ReluDiff,
             LeakyRelu,
             LeakyReluDiff,
             GaussianRelu,
@@ -10324,6 +10354,8 @@ impl<T, V, J, O, S> GradientOp<T, V, J, O, S>
                 GradientOp::OptimizerAdamW{gradient: tf(gradient), m: tf(m), v: tf(v), output: tf(output)}
             },
             Self::Pow{lhs, power, output} => GradientOp::Pow{lhs: tf(lhs), power, output: tf(output)},
+            Self::Relu{value, output} => GradientOp::Relu{value: tf(value), output: tf(output)},
+            Self::ReluDiff{value, gradient, output} => GradientOp::ReluDiff{value: tf(value), gradient: tf(gradient), output: tf(output)},
             Self::LeakyRelu{value, output} => GradientOp::LeakyRelu{value: tf(value), output: tf(output)},
             Self::LeakyReluDiff{value, gradient, output} => GradientOp::LeakyReluDiff{value: tf(value), gradient: tf(gradient), output: tf(output)},
             Self::GaussianRelu{value, output} => GradientOp::GaussianRelu{value: tf(value), output: tf(output)},
@@ -10605,6 +10637,8 @@ impl<T, J, O, S> GradientOp<T, ValueIndex, J, O, S>
             Self::SigmoidDiff{output, gradient, value} => Self::SigmoidDiff{output: tf(&mut state, output), gradient, value},
             Self::Tanh{output, value} => Self::Tanh{output: tf(&mut state, output), value},
             Self::TanhDiff{output, gradient, value} => Self::TanhDiff{output: tf(&mut state, output), gradient, value},
+            Self::Relu{output, value} => Self::Relu{output: tf(&mut state, output), value},
+            Self::ReluDiff{output, gradient, value} => Self::ReluDiff{output: tf(&mut state, output), gradient, value},
             Self::LeakyRelu{output, value} => Self::LeakyRelu{output: tf(&mut state, output), value},
             Self::LeakyReluDiff{output, gradient, value} => Self::LeakyReluDiff{output: tf(&mut state, output), gradient, value},
             Self::GaussianRelu{output, value} => Self::GaussianRelu{output: tf(&mut state, output), value},
@@ -10730,6 +10764,11 @@ impl<T, J, O, S> GradientOp<T, ValueIndex, J, O, S>
             Self::MaxTensor{value, output} => Self::MaxTensor{value: tf(&mut state, value), output},
             Self::SumBatch{value, scalar, output} => Self::SumBatch{value: tf(&mut state, value), scalar, output},
             Self::Pow{lhs, power, output} => Self::Pow{lhs: tf(&mut state, lhs), power, output},
+            Self::Relu{value, output} => Self::Relu{value: tf(&mut state, value), output},
+            Self::ReluDiff{value, gradient, output} =>
+            {
+                Self::ReluDiff{value: tf(&mut state, value), gradient: tf(&mut state, gradient), output}
+            },
             Self::LeakyRelu{value, output} => Self::LeakyRelu{value: tf(&mut state, value), output},
             Self::LeakyReluDiff{value, gradient, output} =>
             {
@@ -10900,6 +10939,7 @@ pub enum Op
     SumTensor{value: DiffTensorPtr, output: DiffTensorPtr},
     MaxTensor{value: DiffTensorPtr, output: DiffTensorPtr},
     Pow{lhs: DiffTensorPtr, power: i32, output: DiffTensorPtr},
+    Relu{value: DiffTensorPtr, output: DiffTensorPtr},
     LeakyRelu{value: DiffTensorPtr, output: DiffTensorPtr},
     GaussianRelu{value: DiffTensorPtr, output: DiffTensorPtr},
     Sigmoid{value: DiffTensorPtr, output: DiffTensorPtr},
@@ -10941,6 +10981,7 @@ impl Op
             Self::SumTensor{output, ..} => f(output.into()),
             Self::MaxTensor{output, ..} => f(output.into()),
             Self::Pow{output, ..} => f(output.into()),
+            Self::Relu{output, ..} => f(output.into()),
             Self::LeakyRelu{output, ..} => f(output.into()),
             Self::GaussianRelu{output, ..} => f(output.into()),
             Self::Sigmoid{output, ..} => f(output.into()),
@@ -10981,6 +11022,7 @@ impl Op
             Self::SumTensor{value, ..} => { f(value.into()) },
             Self::MaxTensor{value, ..} => { f(value.into()) },
             Self::Pow{lhs, ..} => { f(lhs.into()) },
+            Self::Relu{value, ..} => { f(value.into()) },
             Self::LeakyRelu{value, ..} => { f(value.into()) },
             Self::GaussianRelu{value, ..} => { f(value.into()) },
             Self::Sigmoid{value, ..} => { f(value.into()) },
@@ -11565,6 +11607,16 @@ mod tests
             let subbed = recorder.sub_from_scalar(13.12, b);
 
             recorder.add(a, subbed)
+        })
+    }
+
+    #[test]
+    fn relu()
+    {
+        check_tensor(|recorder, [a, b]|
+        {
+            let x = recorder.relu(a);
+            recorder.add(x, b)
         })
     }
 

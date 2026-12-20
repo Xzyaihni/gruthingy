@@ -1606,6 +1606,7 @@ impl<O> Network<O>
 
                 let output_activated = match self.activation_function
                 {
+                    ActivationFunction::Relu => self.recorder.relu(output),
                     ActivationFunction::LeakyRelu => self.recorder.leaky_relu(output),
                     ActivationFunction::GaussianRelu => self.recorder.gaussian_relu(output)
                 };

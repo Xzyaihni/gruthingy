@@ -483,6 +483,7 @@ iterable_enum!
 {
     enum ActivationFunction
     {
+        Relu,
         LeakyRelu,
         GaussianRelu
     }
@@ -492,7 +493,7 @@ impl Default for ActivationFunction
 {
     fn default() -> Self
     {
-        Self::GaussianRelu
+        Self::Relu
     }
 }
 
@@ -618,6 +619,7 @@ pub struct Config
     pub network_path: PathBuf,
     pub embeddings_path: PathBuf,
     pub test_path: Option<String>,
+    pub training_losses_path: Option<PathBuf>,
     pub input: Option<String>,
     pub output: Option<String>,
     pub keep_state: bool,
@@ -663,20 +665,21 @@ impl Config
         let mut network_path: PathBuf = "network.nn".into();
         let mut embeddings_path = "embeddings.nn".into();
         let mut test_path = None;
+        let mut training_losses_path: Option<PathBuf> = None;
         let mut input = None;
         let mut output = None;
         let mut keep_state = true;
         let mut tokens_amount = 100;
         let mut temperature = 1.0;
         let mut inputs_in_flight = 100;
-        let mut block_for_test = true;
-        let mut patience = 10;
+        let mut block_for_test = false;
+        let mut patience = 20;
         let mut lr_factor = 0.1;
         let mut bpe_limit = None;
-        let mut input_dropout_probability = 0.1;
-        let mut dropout_probability = 0.2;
-        let mut bpe_dropout_probability = 0.1;
-        let mut gradient_clip = 5.0;
+        let mut input_dropout_probability = 0.0;
+        let mut dropout_probability = 0.0;
+        let mut bpe_dropout_probability = 0.0;
+        let mut gradient_clip = 0.0;
         let mut replace_invalid = true;
         let mut dictionary_path: PathBuf = "dictionary.txt".into();
         let mut less_info = false;
@@ -708,10 +711,11 @@ impl Config
         parser.push(&mut output, 'o', "output", "output path");
         parser.push_flag(&mut keep_state, None, "reset-state", "reset hidden state after each minibatch", false);
         parser.push(&mut test_path, None, "test-path", "path to validation file");
+        parser.push(&mut training_losses_path, None, "training-losses-path", "path to output training losses to");
         parser.push(&mut tokens_amount, 'n', "number", "number of tokens to generate");
         parser.push(&mut temperature, 'T', "temperature", "softmax temperature");
         parser.push(&mut inputs_in_flight, None, "in-flight", "inputs in flight for inference, more is faster but uses more memory, 0 for unlimited");
-        parser.push_flag(&mut block_for_test, None, "parallel-test", "run the test parallel in train_until_best", false);
+        parser.push_flag(&mut block_for_test, None, "blocking-test", "wait for the test to finish in train_until_best", true);
         parser.push(&mut patience, None, "patience", "n -I runs of non-decreasing validation loss in train_until_best until lr reduction");
         parser.push(&mut lr_factor, None, "lr-factor", "factor by which to multiply learning rate in train_until_best");
         parser.push(&mut bpe_limit, None, "bpe-limit", "maximum amount of ngrams in a bpe, dynamic by default");
@@ -746,6 +750,7 @@ impl Config
 
         let inputs_in_flight = (inputs_in_flight != 0).then_some(inputs_in_flight);
 
+        let training_losses_path = training_losses_path.map(|path| parent_dir_of(&network_path).join(path));
         let dictionary_path = parent_dir_of(&network_path).join(dictionary_path);
 
         Self{
@@ -764,6 +769,7 @@ impl Config
             network_path,
             embeddings_path,
             test_path,
+            training_losses_path,
             input,
             output,
             keep_state,

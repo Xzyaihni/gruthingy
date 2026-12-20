@@ -1,13 +1,13 @@
 use std::{
     f32,
     fmt,
-    sync::mpsc,
+    sync::{mpsc, Arc, Mutex},
     borrow::Cow,
     cell::RefCell,
     marker::PhantomData,
     io::{self, Read, Write, BufReader, BufWriter},
     fs::File,
-    path::Path,
+    path::{Path, PathBuf},
     ops::Range
 };
 
@@ -627,6 +627,18 @@ where
     }
 }
 
+pub fn open_or_create_file(path: impl AsRef<Path>) -> (io::Result<File>, bool)
+{
+    let path = path.as_ref();
+
+    match File::create_new(path)
+    {
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => (File::options().read(true).append(true).open(path), false),
+        Ok(x) => (Ok(x), true),
+        Err(x) => (Err(x), false)
+    }
+}
+
 fn input_output_embeddings_iter_len<EmbeddingsType: EmbeddingsTypeable, D>(
     iter: &InputOutputEmbeddingsIter<'_, EmbeddingsType, D>
 ) -> usize
@@ -866,7 +878,8 @@ pub struct TrainingInfo
     pub lambda: Option<f32>,
     pub reset_state: bool,
     pub calculate_accuracy: bool,
-    pub less_info: bool
+    pub less_info: bool,
+    pub losses_path: Option<PathBuf>
 }
 
 impl From<&Config> for TrainingInfo
@@ -881,7 +894,8 @@ impl From<&Config> for TrainingInfo
             lambda: config.lambda,
             reset_state: !config.keep_state,
             calculate_accuracy: config.calculate_accuracy,
-            less_info: config.less_info
+            less_info: config.less_info,
+            losses_path: config.training_losses_path.clone()
         }
     }
 }
@@ -1257,6 +1271,23 @@ where
         let display_header = !info.less_info;
         let display_inner = !info.less_info;
 
+        let losses_file = info.losses_path.and_then(|path|
+        {
+            let (file, is_new) = open_or_create_file(&path);
+
+            if is_new
+            {
+                eprintln!("creating training losses file at: {}", path.display());
+            }
+
+            if let Err(err) = &file
+            {
+                eprintln!("error opening file at {}: {err}", path.display());
+            }
+
+            file.ok().map(|x| Arc::new(Mutex::new(x)))
+        });
+
         if display_header
         {
             println!("input vector size: {}", self.dictionary.words_amount());
@@ -1339,6 +1370,8 @@ where
             }
 
             let rng = fastrand::Rng::new();
+
+            let losses_file = losses_file.clone();
             self.network.gradient_step_once(rng, total_iterations, is_last_step, values.iter(), move |loss|
             {
                 let batch_loss = loss as f64 / steps_num as f64;
@@ -1346,6 +1379,14 @@ where
                 if display_inner
                 {
                     Self::print_loss(format!("iteration {total_iterations} ({input_index}) training"), batch_loss as f32);
+                }
+
+                if let Some(losses_file) = losses_file
+                {
+                    losses_file.lock().unwrap().write_all((batch_loss.to_string() + "\n").as_bytes()).unwrap_or_else(|err|
+                    {
+                        eprintln!("error writing training loss: {err}");
+                    });
                 }
 
                 if is_last_step

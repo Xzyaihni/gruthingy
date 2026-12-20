@@ -76,6 +76,8 @@ define_op_kernels!{
     TanhDiff,
     Sigmoid,
     SigmoidDiff,
+    Relu,
+    ReluDiff,
     LeakyRelu,
     LeakyReluDiff,
     GaussianRelu,
