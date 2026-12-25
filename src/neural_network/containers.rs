@@ -3599,7 +3599,7 @@ impl OperationsRecorder
             #[cfg(feature="printcalculations")]
             fn print_this_calculation(name: &'static str) -> bool
             {
-                env::var("PRINT_CALCULATIONS_FILTER").map(|x| x.contains(name)).unwrap_or(true)
+                std::env::var("PRINT_CALCULATIONS_FILTER").map(|x| x.contains(name)).unwrap_or(true)
             }
 
             #[cfg(feature="printcalculations")]
@@ -3723,20 +3723,23 @@ impl OperationsRecorder
                                 eprint!(" (AFTER ");
                             }
 
-                            $(
+                            if cfg!(feature="dumpmemory")
                             {
-                                let raw_array = get_raw_array(&self.memory.tensors_raw_data, *$t_name);
-                                copy_equal_buffers(
-                                    &mut self.raw_array_memory.encoder,
-                                    &raw_array.buffer,
-                                    raw_array.output_buffer.as_ref().expect("must exist")
-                                );
+                                $(
+                                {
+                                    let raw_array = get_raw_array(&self.memory.tensors_raw_data, *$t_name);
+                                    copy_equal_buffers(
+                                        &mut self.raw_array_memory.encoder,
+                                        &raw_array.buffer,
+                                        raw_array.output_buffer.as_ref().expect("must exist")
+                                    );
+                                }
+                                )*
                             }
-                            )*
 
                             resubmit_encoder(&mut self.raw_array_memory);
 
-                            debug_calculate_common!(true, ($($t_name,)*),($($v_name,)*));
+                            debug_calculate_common!(cfg!(feature="dumpmemory"), ($($t_name,)*),($($v_name,)*));
 
                             if _count > 0
                             {
@@ -4563,7 +4566,7 @@ impl OperationsRecorder
                 },
                 GradientOp::AddScalar{lhs, rhs: _, output} =>
                 {
-                    debug_calculate_values!((lhs),(rhs));
+                    debug_calculate_values!((lhs),());
 
                     debug_assert_eq!(lhs.shape, output.shape);
 
@@ -4608,7 +4611,7 @@ impl OperationsRecorder
                 },
                 GradientOp::SubFromScalar{lhs: _, rhs, output} =>
                 {
-                    debug_calculate_values!((rhs),(lhs));
+                    debug_calculate_values!((rhs),());
 
                     debug_assert_eq!(rhs.shape, output.shape);
 
